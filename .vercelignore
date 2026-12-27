@@ -1,0 +1,9 @@
+*.sqlite*
+*.db*
+.env*
+.vscode/
+node_modules/
+*.test.js
+*.log
+*.bak
+.git/

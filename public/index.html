@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Daymark · Attendance</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <main id="auth" hidden>
+      <section class="art">
+        <div class="brand"><i>✓</i>Daymark</div>
+      </section>
+      <form id="login">
+        <small>ATTENDANCE MANAGER</small>
+        <h1 id="welcome"></h1>
+        <p id="intro"></p>
+        <label>Username<input name="name" autocomplete="username" maxlength="32" required /></label>
+        <label
+          >Password<input
+            type="password"
+            name="password"
+            autocomplete="current-password"
+            minlength="8"
+            maxlength="128"
+            required
+        /></label>
+        <label id="adminField"
+          >Admin password<input
+            type="password"
+            name="adminPassword"
+            autocomplete="new-password"
+            minlength="15"
+            maxlength="128"
+        /></label>
+        <label id="setupField" hidden
+          >Private setup key<input type="password" autocomplete="off" name="setupKey" required disabled
+        /></label>
+        <p class="error" role="alert"></p>
+        <button class="primary"></button>
+      </form>
+    </main>
+    <div id="dashboard" hidden>
+      <header>
+        <div class="wrap row">
+          <div class="brand"><i>✓</i>Daymark</div>
+          <div class="row actions">
+            <strong id="identity"></strong><button id="reports">Import &amp; export</button
+            ><button id="settings">Credit settings</button><button id="add">Add user</button
+            ><button id="password">Change password</button><button id="logout">Sign out</button>
+          </div>
+        </div>
+      </header>
+      <main class="wrap">
+        <section class="row heading">
+          <div>
+            <small id="eyebrow"></small>
+            <h1 id="title"></h1>
+          </div>
+          <nav class="row">
+            <button id="current">Current quarter</button
+            ><button id="prev" aria-label="Previous quarter">‹</button><strong id="quarter"></strong
+            ><button id="next" aria-label="Next quarter">›</button>
+          </nav>
+        </section>
+        <p id="error" class="error" role="alert"></p>
+        <div id="importStatus" role="status"></div>
+        <section id="summary" aria-live="polite"></section>
+        <div id="forecast" aria-live="polite"></div>
+        <div id="months"></div>
+        <section id="legend"></section>
+        <p id="hint"></p>
+      </main>
+    </div>
+    <dialog>
+      <form id="editor">
+        <button type="button" id="close" aria-label="Close">×</button><small id="category"></small>
+        <h2></h2>
+        <div id="fields"></div>
+        <p role="alert" class="error"></p>
+        <div class="row">
+          <button class="primary" id="save">Save</button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>
