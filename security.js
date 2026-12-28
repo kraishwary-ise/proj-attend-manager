@@ -2,8 +2,8 @@ import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 
 const derive = promisify(scrypt);
-const token = () => randomBytes(32).toString('hex');
-const digest = (value) => createHash('sha256').update(value).digest('hex');
+export const token = () => randomBytes(32).toString('hex');
+export const digest = (value) => createHash('sha256').update(value).digest('hex');
 const namePattern = /^[a-zA-Z0-9_.-]{1,32}$/;
 const lifetime = 12 * 60 * 60 * 1000;
 const idle = 30 * 60 * 1000;
@@ -25,7 +25,7 @@ async function passwordHash(password, salt) {
   const options = salt.startsWith('v2:') ? { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 } : {};
   return derive(password, salt, 64, options);
 }
-async function credentials(name, password) {
+export async function credentials(name, password) {
   check(
     typeof name === 'string' && namePattern.test(name),
     'Use 1–32 letters, numbers, dots, underscores or hyphens.',
@@ -45,11 +45,11 @@ export async function newUser(name, password, role) {
     ...(await credentials(name, password)),
   );
 }
-async function verify(row, password) {
+export async function verify(row, password) {
   const hash = await passwordHash(password, row?.salt ?? 'v2:unknown');
   return row && timingSafeEqual(Buffer.from(row.hash), hash);
 }
-async function limit(db, bucket, max, now) {
+export async function limit(db, bucket, max, now) {
   const window = 900000;
   const until = now + window;
   const result = await db.execute(
@@ -87,10 +87,11 @@ export async function authenticate(db, req, res, route, data, { origin, setupKey
     return { response: {} };
   }
   if (route === 'POST /api/setup' || route === 'POST /api/login') {
-    const { name, password } = data;
+    let { name, password } = data;
     check(
       typeof name === 'string' &&
-        namePattern.test(name) &&
+        (namePattern.test(name) ||
+          (route === 'POST /api/login' && name.includes('@') && name.length <= 254)) &&
         typeof password === 'string' &&
         password.length <= 128,
     );
@@ -99,6 +100,7 @@ export async function authenticate(db, req, res, route, data, { origin, setupKey
       : req.socket?.remoteAddress;
     await limit(db, 'ip:' + ip, 40, now);
     const setup = route === 'POST /api/setup';
+    let verifiedSalt;
     if (setup) {
       if (secure)
         check(
@@ -126,15 +128,23 @@ export async function authenticate(db, req, res, route, data, { origin, setupKey
         'write',
       );
     } else {
+      if (name.includes('@'))
+        name =
+          (
+            await db.execute(
+              statement('SELECT name FROM contacts WHERE email=?', name.trim().toLowerCase()),
+            )
+          ).rows[0]?.name ?? name;
       await limit(db, 'login:' + name, 10, now);
       const row = (await db.execute(statement('SELECT * FROM users WHERE name=?', name))).rows[0];
+      verifiedSalt = row?.salt;
       if (!(await verify(row, password))) {
         await db.execute(audit(null, 'login_failed', digest(name)));
         check(false, 'Incorrect username or password.', 401);
       }
     }
     const key = token();
-    await db.batch(
+    const results = await db.batch(
       [
         forget,
         statement('DELETE FROM sessions WHERE expires<=? OR active<=?', now, now - idle),
@@ -142,16 +152,19 @@ export async function authenticate(db, req, res, route, data, { origin, setupKey
         statement('DELETE FROM audit WHERE at<?', now - 90 * 86400000),
         statement('DELETE FROM plans WHERE name=? AND day<=?', name, clock()),
         statement(
-          'INSERT INTO sessions(id,name,expires,active) VALUES (?,?,?,?)',
+          'INSERT INTO sessions(id,name,expires,active) SELECT ?,name,?,? FROM users WHERE name=? AND (? IS NULL OR salt=?)',
           digest(key),
-          name,
           now + lifetime,
           now,
+          name,
+          verifiedSalt ?? null,
+          verifiedSalt ?? null,
         ),
         audit(name, 'login'),
       ],
       'write',
     );
+    check(results.at(-2).rowsAffected, 'Sign in again.', 401);
     setCookie(key);
     return { response: {} };
   }
@@ -188,6 +201,7 @@ export async function authenticate(db, req, res, route, data, { origin, setupKey
       [
         statement('UPDATE users SET salt=?,hash=? WHERE name=?', ...values, user.name),
         statement('DELETE FROM sessions WHERE name=?', user.name),
+        statement('DELETE FROM links WHERE name=?', user.name),
         audit(user.name, 'password_changed'),
       ],
       'write',

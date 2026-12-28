@@ -42,6 +42,7 @@ let admin,
   quarter,
   entries,
   setup,
+  emailEnabled,
   revision = 0;
 const current = () => Number(today.slice(0, 4)) * 4 + Math.floor((Number(today.slice(5, 7)) - 1) / 3);
 const dateLabel = (day) =>
@@ -61,7 +62,56 @@ function report(error) {
   const target = $('dialog').open ? '#editor .error' : $('#auth').hidden ? '#error' : '#login .error';
   $(target).textContent = error.message;
 }
+function notice(target, message) {
+  $(target).textContent = message;
+}
+function linkFromLocation() {
+  const values = new URLSearchParams(location.hash.slice(1));
+  const kind = ['signup', 'reset', 'link'].find((key) => values.has(key));
+  if (!kind) {
+    const key = sessionStorage.getItem('daymark-email-link');
+    return key ? { kind: 'link', key } : null;
+  }
+  const key = values.get(kind);
+  history.replaceState(null, '', location.pathname + location.search);
+  if (kind === 'link') sessionStorage.setItem('daymark-email-link', key);
+  return { kind, key };
+}
+function openPublicFlow(kind, key) {
+  const flows = {
+    signup: {
+      title: 'Finish signing up',
+      fields:
+        '<label>Username<input name="name" autocomplete="username" maxlength="32" required></label><label>Password (15–128 characters)<input name="password" type="password" autocomplete="new-password" minlength="15" maxlength="128" required></label>',
+      submit: async (data) => {
+        await api('verify', 'POST', { ...data, key });
+        try {
+          await api('login', 'POST', data);
+          sessionChanged();
+        } catch {
+          notice(
+            '#authNotice',
+            'Your account is ready. Sign in with your username or verified email address.',
+          );
+        }
+      },
+    },
+    reset: {
+      title: 'Choose a new password',
+      fields:
+        '<label>New password (15–128 characters)<input name="password" type="password" autocomplete="new-password" minlength="15" maxlength="128" required></label>',
+      submit: async (data) => {
+        await api('reset', 'POST', { ...data, key });
+        if (!$('#dashboard').hidden) sessionChanged();
+        else notice('#authNotice', 'Password changed. You can now sign in.');
+      },
+    },
+  };
+  const flow = flows[kind];
+  if (flow) modal('ACCOUNT', flow.title, flow.fields, 'Continue', flow.submit);
+}
 async function start() {
+  const link = linkFromLocation();
   const session = await api('session');
   today = session.today;
   setup = session.setup;
@@ -75,16 +125,30 @@ async function start() {
     $('#adminField input').required = setup;
     $('#setupField').hidden = !session.requiresKey;
     $('#setupField input').disabled = !session.requiresKey;
+    $('#authActions').hidden = setup;
+    $('#signup').hidden = $('#forgot').hidden = !session.emailEnabled;
+    if (!setup && !session.emailEnabled)
+      notice(
+        '#authNotice',
+        'Email signup and email recovery are unavailable until a sender is configured.',
+      );
     if (setup) {
+      $('#loginLabel').textContent = 'Username';
+      $('#login [name=name]').maxLength = 32;
       $('#login [name=password]').autocomplete = 'new-password';
       $('#login [name=password]').minLength = 15;
     }
     $('#login button').textContent = setup ? 'Create accounts' : 'Sign in';
+    if (link?.kind === 'link') notice('#authNotice', 'Sign in first to verify this email address.');
+    else if (link) openPublicFlow(link.kind, link.key);
     return;
   }
   admin = session.user.role === 'admin';
+  emailEnabled = session.emailEnabled;
   $('#identity').textContent = session.user.name;
   $('#settings').hidden = $('#add').hidden = !admin;
+  $('#announce').hidden = $('#recovery').hidden = !admin;
+  $('#email').hidden = admin || !emailEnabled;
   $('#reports').hidden = admin;
   $('#dashboard').hidden = false;
   $('#eyebrow').textContent = admin ? 'ADMINISTRATION' : 'QUARTERLY OVERVIEW';
@@ -98,8 +162,25 @@ async function start() {
     .join('');
   if (!admin)
     $('#legend').insertAdjacentHTML('beforeend', '<span><i class="planned"></i>Planned</span>');
+  if (admin && !session.hasKey)
+    notice(
+      '#accountStatus',
+      'Generate a recovery key now using Recovery key. You will need it if you forget the admin password.',
+    );
+  if (link?.kind === 'link') {
+    sessionStorage.removeItem('daymark-email-link');
+    try {
+      await api('confirm-email', 'POST', { key: link.key });
+      notice('#accountStatus', 'Email verified. You can now enable report delivery and reminders.');
+    } catch (error) {
+      notice(
+        '#accountStatus',
+        `${error.message} Reopen the verification email while signed in to the correct account.`,
+      );
+    }
+  } else if (link) openPublicFlow(link.kind, link.key);
   quarter = current();
-  await refresh();
+  await Promise.all([refresh(), loadAnnouncements()]);
 }
 const accounts = new BroadcastChannel('daymark-session');
 accounts.onmessage = () => location.reload();
@@ -117,6 +198,39 @@ $('#login').onsubmit = async (event) => {
   }
 };
 $('#logout').onclick = () => api('logout', 'POST').then(sessionChanged).catch(report);
+$('#signup').onclick = () =>
+  modal(
+    'ACCOUNT',
+    'Sign up with email',
+    '<label>Email address<input name="email" type="email" autocomplete="email" maxlength="254" required></label><p>We will send a private link to finish setting up your user account. Administrators are created only during first-time setup.</p>',
+    'Send sign-up link',
+    async (data) => {
+      await api('signup', 'POST', data);
+      notice('#authNotice', 'If that email can be registered, a sign-up link is on its way.');
+    },
+  );
+$('#forgot').onclick = () =>
+  modal(
+    'ACCOUNT',
+    'Reset your password',
+    '<label>Email address<input name="email" type="email" autocomplete="email" maxlength="254" required></label><p>Only verified user email addresses can receive a reset link.</p>',
+    'Send reset link',
+    async (data) => {
+      await api('forgot', 'POST', data);
+      notice('#authNotice', 'If that account exists, a password-reset link is on its way.');
+    },
+  );
+$('#adminReset').onclick = () =>
+  modal(
+    'ADMINISTRATION',
+    'Use an admin recovery key',
+    '<label>Recovery key<input name="key" autocomplete="off" pattern="[a-fA-F0-9]{64}" minlength="64" maxlength="64" required></label><label>New admin password (15–128 characters)<input name="password" type="password" autocomplete="new-password" minlength="15" maxlength="128" required></label><p>Administrator recovery needs a key generated in advance by the administrator.</p>',
+    'Reset admin password',
+    async (data) => {
+      await api('admin-reset', 'POST', data);
+      notice('#authNotice', 'Administrator password changed. You can now sign in.');
+    },
+  );
 function percentage(s) {
   return s.percent === null ? 'N/A' : Number(s.percent.toFixed(2)) + '%';
 }
@@ -130,16 +244,27 @@ function projectionLine(actual, projected, period) {
     <span>${projected.credited} of ${projected.eligible} days credited · ${targetStatus(projected)}</span>
   </div>`;
 }
-function monthlyTarget(s, projected) {
+function predictionLine(prediction, period) {
+  if (!prediction) return '';
+  const day = prediction.needed === 1 ? 'day' : 'days';
+  const text = !prediction.needed
+    ? `Your projected ${period} reaches the 60% target.`
+    : prediction.possible
+      ? `Target outlook: add ${prediction.needed} credited ${day} to reach 60%.`
+      : `Target outlook: ${prediction.needed} credited ${day} are needed, more than the remaining capacity.`;
+  return `<div class="projection row"><span>${text}</span></div>`;
+}
+function monthlyTarget(s, projected, prediction) {
   if (!s) return '';
   return `<footer class="monthly">
     <div class="row"><strong>Actual WFO · 60% target</strong><strong>${percentage(s)}</strong></div>
     <progress aria-label="Monthly WFO percentage" max="100" value="${s.percent ?? 0}"></progress>
     <div class="row">${s.eligible ? `<span>${s.credited} of ${s.eligible} days credited</span><b>${targetStatus(s)}</b>` : 'No eligible weekdays yet'}</div>
     ${projectionLine(s, projected, 'month')}
+    ${predictionLine(prediction, 'month')}
   </footer>`;
 }
-function monthCard(year, month, summary, defaults, projected) {
+function monthCard(year, month, summary, defaults, projected, prediction) {
   const first = new Date(year, month, 1);
   const key = `${year}-${String(month + 1).padStart(2, '0')}`;
   const fallback = defaults[key] ?? 'home';
@@ -171,7 +296,7 @@ function monthCard(year, month, summary, defaults, projected) {
   return `<article><h2>${first.toLocaleString('en-US', { month: 'long' })}</h2><div class="grid">${'Mo Tu We Th Fr Sa Su'
     .split(' ')
     .map((d) => `<b>${d}</b>`)
-    .join('')}${days}</div>${monthlyTarget(summary, projected)}${control}</article>`;
+    .join('')}${days}</div>${monthlyTarget(summary, projected, prediction)}${control}</article>`;
 }
 async function refresh(background = false) {
   const request = ++revision;
@@ -192,10 +317,18 @@ async function refresh(background = false) {
     <div><small>ACTUAL WFO</small><strong>${percentage(s)}</strong></div>
     <div class="progress"><span>${targetStatus(s)}</span> 60% target<progress max="100" value="${s.percent || 0}"></progress></div>
     <div><small>CREDITED DAYS</small><strong>${s.credited}</strong></div><div><small>ELIGIBLE WEEKDAYS</small><strong>${s.eligible}</strong></div>`;
-  $('#forecast').innerHTML = projectionLine(s, result.projection?.summary, 'quarter');
+  $('#forecast').innerHTML =
+    `${projectionLine(s, result.projection?.summary, 'quarter')}${predictionLine(result.prediction?.summary, 'quarter')}`;
   $('#months').innerHTML = [0, 1, 2]
     .map((i) =>
-      monthCard(year, q * 3 + i, result.monthly?.[i], result.defaults, result.projection?.monthly[i]),
+      monthCard(
+        year,
+        q * 3 + i,
+        result.monthly?.[i],
+        result.defaults,
+        result.projection?.monthly[i],
+        result.prediction?.monthly[i],
+      ),
     )
     .join('');
 }
@@ -222,7 +355,7 @@ function modal(category, title, fields, action, submit) {
       const done = await submit(Object.fromEntries(new FormData($('#editor'))));
       if (done === false) return;
       $('dialog').close();
-      await refresh();
+      if (!$('#dashboard').hidden) await refresh();
     } catch (error) {
       report(error);
     } finally {
@@ -231,6 +364,12 @@ function modal(category, title, fields, action, submit) {
   };
   $('dialog').showModal();
 }
+$('dialog').onclose = () => {
+  if (!$('dialog').open) {
+    $('#fields').replaceChildren();
+    $('#editor').onsubmit = null;
+  }
+};
 $('#close').onclick = () => $('dialog').close();
 function importSummary(counts) {
   const count = (n, label) => `${n} ${label}${n === 1 ? '' : 's'}`;
@@ -245,15 +384,14 @@ $('#reports').onclick = () => {
     'Import & export',
     `
     <label>Export range<select id="range"><option value="${scope}">${$('#quarter').textContent}</option><option value="all">All saved records</option></select></label>
-    <div class="row"><button type="button" id="json">Download JSON</button><button type="button" id="pdf">Download PDF</button></div>
+    <div class="row"><button type="button" id="json">Download JSON</button><button type="button" id="pdf">Download PDF</button>${emailEnabled ? '<button type="button" id="emailPdf">Email PDF</button>' : ''}</div>
     <p>Use JSON for migration. The PDF includes daily details and WFO totals. Keep both files private.</p>
     <label>Import a Daymark JSON file (up to 2 MB)<input name="upload" type="file" accept=".json,application/json" required></label>`,
     'Preview import',
     async ({ upload }) => {
       if (pending) {
         const saved = await api('import', 'POST', { report: pending, confirm: true });
-        $('#importStatus').textContent =
-          `Imported ${importSummary(saved)}`;
+        $('#importStatus').textContent = `Imported ${importSummary(saved)}`;
         return;
       }
       if (!upload || !/\.json$/i.test(upload.name) || upload.size > 2 * 1024 * 1024)
@@ -266,8 +404,7 @@ $('#reports').onclick = () => {
       }
       const counts = await api('import', 'POST', { report: parsed, confirm: false });
       pending = parsed;
-      $('#fields').innerHTML =
-        `<p>${importSummary(counts)}</p>
+      $('#fields').innerHTML = `<p>${importSummary(counts)}</p>
       <p>Replace matching dates and defaults in your account? Other records stay unchanged. Shared holidays still take priority. This cannot be undone.</p>`;
       $('#save').textContent = 'Confirm import';
       return false;
@@ -298,6 +435,20 @@ $('#reports').onclick = () => {
       }
     };
   }
+  if (emailEnabled)
+    $('#emailPdf').onclick = async (event) => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        await api('email-report', 'POST', { scope: $('#range').value });
+        notice('#accountStatus', 'Your PDF report was emailed to your verified address.');
+        $('dialog').close();
+      } catch (error) {
+        report(error);
+      } finally {
+        button.disabled = false;
+      }
+    };
 };
 $('#months').onclick = (event) => {
   const button = event.target.closest('button');
@@ -389,6 +540,34 @@ $('#password').onclick = () =>
       sessionChanged();
     },
   );
+$('#email').onclick = async () => {
+  try {
+    const { contact } = await api('email');
+    if (!contact) {
+      modal(
+        'EMAIL SETTINGS',
+        'Verify your email',
+        '<label>Email address<input name="email" type="email" autocomplete="email" maxlength="254" required></label><label>Current password<input name="current" type="password" autocomplete="current-password" required></label><p>We use this address for password recovery, requested PDF reports and optional reminders.</p>',
+        'Send verification link',
+        async (data) => {
+          await api('link-email', 'POST', data);
+          notice('#accountStatus', 'If the address is available, a verification link is on its way.');
+        },
+      );
+      return;
+    }
+    modal(
+      'EMAIL SETTINGS',
+      'Report and reminder email',
+      `<p>Verified address: <strong>${contact.email}</strong></p><label class="toggle">Weekly Monday reminder<input name="weekly" type="checkbox" ${contact.weekly ? 'checked' : ''}></label><label class="toggle">Monthly first-day reminder<input name="monthly" type="checkbox" ${contact.monthly ? 'checked' : ''}></label>`,
+      'Save preferences',
+      (data) =>
+        api('preferences', 'POST', { weekly: Boolean(data.weekly), monthly: Boolean(data.monthly) }),
+    );
+  } catch (error) {
+    report(error);
+  }
+};
 $('#add').onclick = () =>
   modal(
     'ADMINISTRATION',
@@ -397,9 +576,75 @@ $('#add').onclick = () =>
     'Create user',
     (data) => api('users', 'POST', data),
   );
+$('#recovery').onclick = () =>
+  modal(
+    'ADMINISTRATION',
+    'Generate recovery key',
+    '<label>Current admin password<input name="current" type="password" autocomplete="current-password" required></label><p>Store the key in a password manager. Generating another key immediately invalidates the prior one.</p>',
+    'Generate key',
+    async (data) => {
+      const { key } = await api('recovery-key', 'POST', data);
+      $('#fields').innerHTML =
+        '<p>This one-time recovery key is shown only now. Keep it private.</p><code id="recoveryKey"></code><div class="row"><button type="button" id="copyRecovery">Copy key</button></div>';
+      $('#recoveryKey').textContent = key;
+      $('#save').textContent = 'Done';
+      $('#editor').onsubmit = (event) => {
+        event.preventDefault();
+        $('dialog').close();
+      };
+      notice('#accountStatus', 'Recovery key generated. Keep it in your password manager.');
+      $('#copyRecovery').onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(key);
+          $('#copyRecovery').textContent = 'Copied';
+        } catch {
+          $('#copyRecovery').textContent = 'Copy unavailable';
+        }
+      };
+      return false;
+    },
+  );
+$('#announce').onclick = () =>
+  modal(
+    'ADMINISTRATION',
+    'Post announcement',
+    `<label>Title<input name="title" maxlength="100" required></label><label>Message<textarea name="body" maxlength="1500" rows="6" required></textarea></label>${emailEnabled ? '<label class="toggle">Also email all verified users<input name="email" type="checkbox"></label>' : ''}`,
+    'Publish announcement',
+    async (data) => {
+      if (data.email && !confirm('Publish this announcement and email every verified user?'))
+        return false;
+      const result = await api('announcements', 'POST', { ...data, email: Boolean(data.email) });
+      notice(
+        '#accountStatus',
+        result.partial
+          ? `Announcement posted; delivery stopped after ${result.sent} email(s).`
+          : `Announcement posted${data.email ? ` and emailed to ${result.sent} user(s)` : ''}.`,
+      );
+      await loadAnnouncements();
+    },
+  );
+async function loadAnnouncements(background = false) {
+  const announcements = await api('announcements', 'GET', undefined, background);
+  const section = $('#announcements');
+  const list = section.querySelector('div');
+  list.replaceChildren();
+  for (const item of announcements) {
+    const card = document.createElement('article');
+    const title = document.createElement('h2');
+    const body = document.createElement('p');
+    const date = document.createElement('time');
+    title.textContent = item.title;
+    body.textContent = item.body;
+    date.dateTime = new Date(item.created).toISOString();
+    date.textContent = new Date(item.created).toLocaleDateString(undefined, { dateStyle: 'medium' });
+    card.append(title, body, date);
+    list.append(card);
+  }
+  section.hidden = !announcements.length;
+}
 function sync() {
   if (!document.hidden && !$('#dashboard').hidden && !$('dialog').open && !$('.date select:focus')) {
-    refresh(true).catch(report);
+    Promise.all([refresh(true), loadAnnouncements(true)]).catch(report);
   }
 }
 window.addEventListener('focus', sync);

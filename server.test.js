@@ -7,11 +7,12 @@ import { createApp } from './server.js';
 const password = () => randomBytes(16).toString('hex');
 const quarter = 'quarter/2026/1';
 const first = 'attendance/2026-01-01';
-async function fixture(t, today = '2026-01-07') {
-  const server = createApp(':memory:', typeof today === 'function' ? today : () => today).listen(
-    0,
-    '127.0.0.1',
-  );
+async function fixture(t, today = '2026-01-07', options = {}) {
+  const server = createApp(
+    ':memory:',
+    typeof today === 'function' ? today : () => today,
+    options,
+  ).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => server.close());
   function client() {
@@ -35,9 +36,17 @@ async function fixture(t, today = '2026-01-07') {
   const user = client(),
     admin = client(),
     adminPassword = password();
-  await user('setup', 'POST', { name: 'first', password: password(), adminPassword });
+  const userPassword = password();
+  await user('setup', 'POST', { name: 'first', password: userPassword, adminPassword });
   await admin('login', 'POST', { name: 'admin', password: adminPassword });
-  return { user, admin, client };
+  return {
+    user,
+    admin,
+    client,
+    base: `http://127.0.0.1:${server.address().port}`,
+    adminPassword,
+    userPassword,
+  };
 }
 
 test('five weekdays meet 60% until vacation credit is disabled, and holidays preserve underlying entries', async (t) => {
@@ -167,6 +176,7 @@ test('future plans are private, reversible and expire without becoming attendanc
   assert.deepEqual(planned.entries['2026-01-08'], { kind: 'casual', other: 'office', planned: true });
   assert.equal(planned.summary.credited, 0);
   assert.equal(planned.monthly[0].eligible, 5);
+  assert.deepEqual(planned.prediction.monthly[0], { needed: 13, available: 16.5, possible: true });
   const second = client();
   const credentials = { name: 'second', password: password() };
   await admin('users', 'POST', credentials);
@@ -275,4 +285,95 @@ test('direct API calls enforce roles, ownership and logout', async (t) => {
   await user('users', 'POST', credentials, 403);
   await user('logout', 'POST');
   await user(quarter, 'GET', undefined, 401);
+});
+
+test('email signup, recovery, reports, reminders and announcements are available to users only', async (t) => {
+  const sent = [];
+  const secret = randomBytes(32).toString('hex');
+  const send = async (message) => sent.push(...[message].flat());
+  const { admin, client, base, adminPassword } = await fixture(t, '2026-06-01', {
+    send,
+    cronSecret: secret,
+    mailOrigin: 'https://daymark.example',
+  });
+  const visitor = client();
+  const email = 'member@example.test';
+  await visitor('signup', 'POST', { email });
+  const signupKey = sent.at(-1).text.match(/#signup=([a-f0-9]{64})/)[1];
+  const memberPassword = password();
+  await visitor('verify', 'POST', { key: signupKey, name: 'member', password: memberPassword });
+  const member = client();
+  await member('login', 'POST', { name: email, password: memberPassword });
+  await member('preferences', 'POST', { weekly: true, monthly: true });
+  await member('email-report', 'POST', { scope: '2026-Q2', to: 'other@example.test' });
+  assert.deepEqual(sent.at(-1).to, [email]);
+  assert.equal(
+    Buffer.from(sent.at(-1).attachments[0].content, 'base64').subarray(0, 5).toString(),
+    '%PDF-',
+  );
+  await member('announcements', 'POST', { title: 'Hi', body: 'Hello', email: true }, 403);
+  await member('recovery-key', 'POST', { current: memberPassword }, 403);
+  await visitor('verify', 'POST', { key: signupKey, name: 'another', password: password() }, 400);
+  assert.equal(sent.at(-1).attachments[0].filename, 'daymark-2026-Q2.pdf');
+  await visitor('forgot', 'POST', { email });
+  const resetKey = sent.at(-1).text.match(/#reset=([a-f0-9]{64})/)[1];
+  const replacement = password();
+  await visitor('reset', 'POST', { key: resetKey, password: replacement });
+  await member('quarter/2026/2', 'GET', undefined, 401);
+  await member('login', 'POST', { name: email, password: replacement });
+  const announcement = await admin('announcements', 'POST', {
+    title: 'Office notice',
+    body: 'Review Friday plans.',
+    email: true,
+  });
+  assert.equal(announcement.sent, 1);
+  assert.equal((await member('announcements'))[0].title, 'Office notice');
+  assert.equal((await fetch(base + '/api/cron')).status, 401);
+  const cron = await fetch(base + '/api/cron', { headers: { authorization: `Bearer ${secret}` } });
+  assert.deepEqual(await cron.json(), { sent: 1 });
+  assert.match(sent.at(-1).subject, /Weekly \+ Monthly/);
+  assert.match(sent.at(-1).text, /Quarter WFO/);
+  const repeated = await fetch(base + '/api/cron', { headers: { authorization: `Bearer ${secret}` } });
+  assert.deepEqual(await repeated.json(), { sent: 0 });
+  const old = await admin('recovery-key', 'POST', { current: adminPassword });
+  const recovery = await admin('recovery-key', 'POST', { current: adminPassword });
+  const newAdminPassword = password();
+  await visitor('admin-reset', 'POST', { key: old.key, password: password() }, 400);
+  await visitor('admin-reset', 'POST', { key: recovery.key, password: newAdminPassword });
+  await visitor('admin-reset', 'POST', { key: recovery.key, password: password() }, 400);
+  await admin('announcements', 'GET', undefined, 401);
+  await visitor('reset', 'POST', { key: resetKey, password: password() }, 400);
+  const newAdmin = client();
+  await newAdmin('login', 'POST', { name: 'admin', password: newAdminPassword });
+});
+
+test('existing accounts verify their own address and invalidate reset links on password change', async (t) => {
+  const sent = [];
+  const { user, admin, client, userPassword } = await fixture(t, '2026-01-29', {
+    send: async (message) => sent.push(message),
+  });
+  const visitor = client();
+  const email = 'long-existing-member-address@example.test';
+  await visitor('forgot', 'POST', { email });
+  assert.equal(sent.length, 0);
+  await visitor('signup', 'POST', { email, role: 'admin' }, 400);
+  await admin('link-email', 'POST', { email, current: userPassword }, 403);
+  await user('link-email', 'POST', { email, current: userPassword });
+  const key = sent[0].text.match(/#link=([a-f0-9]{64})/)[1];
+  await visitor('confirm-email', 'POST', { key }, 401);
+  await visitor('verify', 'POST', { key, name: 'wrong', password: password() }, 400);
+  await user('confirm-email', 'POST', { key });
+  await user('confirm-email', 'POST', { key }, 400);
+  assert.deepEqual((await user('email')).contact, { email, weekly: 0, monthly: 0 });
+  await visitor('login', 'POST', { name: email.toUpperCase(), password: userPassword });
+  await admin('holidays/2026-01-30', 'PUT');
+  assert.deepEqual((await user(quarter)).prediction.monthly[0], {
+    needed: 12.5,
+    available: 0,
+    possible: false,
+  });
+  await visitor('forgot', 'POST', { email });
+  const reset = sent.at(-1).text.match(/#reset=([a-f0-9]{64})/)[1];
+  await user('password', 'POST', { current: userPassword, password: password() });
+  await visitor('reset', 'POST', { key: reset, password: password() }, 400);
 });

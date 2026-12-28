@@ -16,7 +16,10 @@
         <small>ATTENDANCE MANAGER</small>
         <h1 id="welcome"></h1>
         <p id="intro"></p>
-        <label>Username<input name="name" autocomplete="username" maxlength="32" required /></label>
+        <label
+          ><span id="loginLabel">Username or verified email</span
+          ><input name="name" autocomplete="username" maxlength="254" required
+        /></label>
         <label
           >Password<input
             type="password"
@@ -39,6 +42,12 @@
         /></label>
         <p class="error" role="alert"></p>
         <button class="primary"></button>
+        <div id="authActions" class="row">
+          <button type="button" id="signup">Sign up with email</button>
+          <button type="button" id="forgot">Forgot password?</button>
+          <button type="button" id="adminReset">Admin recovery</button>
+        </div>
+        <p id="authNotice" role="status"></p>
       </form>
     </main>
     <div id="dashboard" hidden>
@@ -47,8 +56,10 @@
           <div class="brand"><i>✓</i>Daymark</div>
           <div class="row actions">
             <strong id="identity"></strong><button id="reports">Import &amp; export</button
-            ><button id="settings">Credit settings</button><button id="add">Add user</button
-            ><button id="password">Change password</button><button id="logout">Sign out</button>
+            ><button id="email">Email settings</button><button id="settings">Credit settings</button
+            ><button id="announce">Announcement</button><button id="add">Add user</button
+            ><button id="recovery">Recovery key</button><button id="password">Change password</button
+            ><button id="logout">Sign out</button>
           </div>
         </div>
       </header>
@@ -65,7 +76,12 @@
           </nav>
         </section>
         <p id="error" class="error" role="alert"></p>
+        <p id="accountStatus" role="status"></p>
         <div id="importStatus" role="status"></div>
+        <section id="announcements" hidden aria-live="polite">
+          <small>ANNOUNCEMENTS</small>
+          <div></div>
+        </section>
         <section id="summary" aria-live="polite"></section>
         <div id="forecast" aria-live="polite"></div>
         <div id="months"></div>

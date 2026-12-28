@@ -1,3 +1,4 @@
+import { resend } from '../email.js';
 import { createClient } from '@libsql/client/web';
 import { createHandler } from '../daymark.js';
 
@@ -25,7 +26,13 @@ export function hostedConfig(env) {
   const format = new Intl.DateTimeFormat('sv-SE', { timeZone: env.APP_TIMEZONE || 'Asia/Kolkata' });
   return {
     database: { url: `https://${database.host}`, authToken },
-    options: { origin, setupKey: env.DAYMARK_SETUP_KEY, clock: () => format.format(new Date()) },
+    options: {
+      origin,
+      send: resend(env),
+      cronSecret: env.CRON_SECRET,
+      setupKey: env.DAYMARK_SETUP_KEY,
+      clock: () => format.format(new Date()),
+    },
   };
 }
 

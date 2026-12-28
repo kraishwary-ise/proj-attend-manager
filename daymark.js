@@ -1,8 +1,13 @@
-import { attendanceKinds, summarize, validateEntry, weekday } from './calendar.js';
+import { loadQuarter } from './quarter.js';
+import { accountSchema, publicAccount, accountSettings } from './accounts.js';
+import { notifications, scheduled } from './notifications.js';
+import { attendanceKinds, validateEntry, weekday } from './calendar.js';
 import { exportRecords, importRecords, maxImportSize } from './reports.js';
 import { authenticate, audit, check, newUser, statement } from './security.js';
 const localDay = () => new Intl.DateTimeFormat('sv-SE').format(new Date());
-const schema = `CREATE TABLE IF NOT EXISTS users(name TEXT PRIMARY KEY, role TEXT, salt TEXT, hash BLOB);
+const schema =
+  accountSchema +
+  `CREATE TABLE IF NOT EXISTS users(name TEXT PRIMARY KEY, role TEXT, salt TEXT, hash BLOB);
     CREATE TABLE IF NOT EXISTS attendance(name TEXT, day TEXT, kind TEXT, other TEXT, PRIMARY KEY(name,day));
     CREATE TABLE IF NOT EXISTS month_defaults(name TEXT, month TEXT, kind TEXT, PRIMARY KEY(name,month));
     CREATE TABLE IF NOT EXISTS plans(name TEXT, day TEXT, kind TEXT, other TEXT, PRIMARY KEY(name,day));
@@ -14,14 +19,47 @@ const schema = `CREATE TABLE IF NOT EXISTS users(name TEXT PRIMARY KEY, role TEX
     CREATE TABLE IF NOT EXISTS audit(at INTEGER,actor TEXT,action TEXT,subject TEXT);
     CREATE INDEX IF NOT EXISTS audit_time ON audit(at);`;
 
-export function createHandler(db, { clock = localDay, origin, setupKey } = {}) {
+export function createHandler(
+  db,
+  { clock = localDay, origin, setupKey, send, cronSecret, mailOrigin } = {},
+) {
   let ready;
   async function api(req, res, route, data) {
+    const config = { send, base: origin || mailOrigin || 'http://127.0.0.1:3000' };
+    if (route === 'GET /api/cron')
+      return scheduled(db, clock(), config, cronSecret, req.headers.authorization);
+    if (/^POST \/api\/(signup|verify|forgot|reset|admin-reset)$/.test(route)) {
+      const ip = origin
+        ? (req.headers['x-vercel-forwarded-for']?.split(',')[0] ?? req.socket?.remoteAddress)
+        : req.socket?.remoteAddress;
+      return publicAccount(db, route, data, config, ip);
+    }
     const auth = await authenticate(db, req, res, route, data, { clock, origin, setupKey });
-    if (auth.response) return auth.response;
+    if (auth.response) {
+      if (route === 'GET /api/session') {
+        auth.response.emailEnabled = Boolean(send);
+        if (auth.response.user?.role === 'admin')
+          auth.response.hasKey = Boolean(
+            (await db.execute('SELECT 1 FROM recovery LIMIT 1')).rows.length,
+          );
+      }
+      return auth.response;
+    }
     const { user } = auth;
     const admin = user.role === 'admin';
     const today = clock();
+    if (
+      [
+        'GET /api/email',
+        'POST /api/link-email',
+        'POST /api/confirm-email',
+        'POST /api/preferences',
+        'POST /api/recovery-key',
+      ].includes(route)
+    )
+      return accountSettings(db, user, route, data, config);
+    if (['POST /api/email-report', 'GET /api/announcements', 'POST /api/announcements'].includes(route))
+      return notifications(db, user, route, data, today, config);
     const save = (change, subject) => db.batch([change, audit(user.name, route, subject)], 'write');
     if (route === 'POST /api/import') {
       check(!admin, 'Access denied.', 403);
@@ -75,65 +113,7 @@ export function createHandler(db, { clock = localDay, origin, setupKey } = {}) {
     }
     const quarter = route.match(/^GET \/api\/quarter\/([1-9]\d{3})\/([1-4])$/);
     if (quarter) {
-      const year = Number(quarter[1]),
-        month = (Number(quarter[2]) - 1) * 3;
-      const iso = (m) => new Date(Date.UTC(year, m, 1)).toISOString().slice(0, 10);
-      const start = iso(month),
-        end = year === 9999 && month === 9 ? '9999-12-32' : iso(month + 3);
-      const entries = {};
-      const defaults = {};
-      const [holidays, rules, months, attendance, plans] = await db.batch(
-        [
-          statement('SELECT day FROM holidays WHERE day>=? AND day<?', start, end),
-          statement('SELECT * FROM credits'),
-          ...(admin
-            ? []
-            : [
-                statement(
-                  'SELECT month,kind FROM month_defaults WHERE name=? AND month BETWEEN ? AND ?',
-                  user.name,
-                  start.slice(0, 7),
-                  iso(month + 2).slice(0, 7),
-                ),
-                statement(
-                  'SELECT * FROM attendance WHERE name=? AND day>=? AND day<?',
-                  user.name,
-                  start,
-                  end,
-                ),
-                statement(
-                  'SELECT * FROM plans WHERE name=? AND day>=? AND day<? AND day>?',
-                  user.name,
-                  start,
-                  end,
-                  today,
-                ),
-              ]),
-        ],
-        'read',
-      );
-      if (!admin) {
-        for (const row of months.rows) defaults[row.month] = row.kind;
-        const until = Date.UTC(year, month + 3, 1);
-        for (const date = new Date(start); date < until; date.setUTCDate(date.getUTCDate() + 1)) {
-          const day = date.toISOString().slice(0, 10);
-          if (weekday(day)) entries[day] = { kind: defaults[day.slice(0, 7)] ?? 'home', implicit: true };
-        }
-        for (const { day, kind, other } of attendance.rows) entries[day] = { kind, other };
-        for (const { day, kind, other } of plans.rows) entries[day] = { kind, other, planned: true };
-      }
-      for (const { day } of holidays.rows) entries[day] = { kind: 'holiday' };
-      const credits = { office: 1, home: 0 };
-      for (const row of rules.rows) credits[row.kind] = row.value;
-      const boundaries = [start, iso(month + 1), iso(month + 2), end];
-      if (admin) return { entries, defaults, today, monthly: null, summary: null, projection: null };
-      const totals = (cutoff) => ({
-        summary: summarize(start, end, cutoff, entries, credits),
-        monthly: [0, 1, 2].map((i) =>
-          summarize(boundaries[i], boundaries[i + 1], cutoff, entries, credits),
-        ),
-      });
-      return { entries, defaults, today, ...totals(today), projection: totals(end) };
+      return loadQuarter(db, user.name, today, Number(quarter[1]), Number(quarter[2]), admin);
     }
     const edit = route.match(/^(PUT|DELETE) \/api\/(attendance|plans|holidays)\/([^/]+)$/);
     check(edit, 'Unknown route.', 404);

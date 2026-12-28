@@ -2,6 +2,19 @@
 
 Run `npm ci`, `npm test` and `npm start` with Node.js 22. Open http://127.0.0.1:3000. Local development uses the existing `daymark.sqlite` file and the computer's time zone. Keep the development server on loopback. Local setup assumes a trusted computer.
 
+## Email, reminders and announcements
+
+Verify a sending domain in Resend and configure `RESEND_API_KEY` and `EMAIL_FROM` to enable delivery. The Resend test sender only reaches the account owner. Check the daily and monthly limits on your plan before broadcasting. Each recipient counts toward the quota. Disable click tracking for authentication emails so private links remain intact.
+
+- After initial setup, select **Sign up with email**. Open the verification link within 30 minutes, then choose a username and password. Daymark signs you in as a regular user. Existing users can link an address in **Email settings** with their current password. Open the verification link while signed in to the same account.
+- Sign in with your username or verified email. **Forgot password?** sends a single-use reset link to the verified address. Password resets sign out existing sessions.
+- Setup creates the only administrator. Sign in as `admin` immediately after setup and select **Recovery key**. Save the generated key in a password manager. **Admin recovery** requires that key. Generate a replacement after using it. Email and the setup key cannot recover administrator access.
+- **Import & export → Email PDF** sends the selected quarter or all saved records to your verified address. Reminders are off by default. Enable Monday or first-of-month reminders in **Email settings**. When both fall on the same day, you receive one message. The dashboard and reminders show how much more WFO credit your plan needs to reach 60%.
+
+Set `CRON_SECRET` for scheduled delivery. The hosted job checks the date in `APP_TIMEZONE` and records successful deliveries. If a run fails, retry the authenticated job on the same local day. An interrupted run can leave a pending delivery for two minutes. Local development has no automatic scheduler.
+
+Administrators can post announcements for everyone to read in the app and optionally email them to all verified user addresses. Announcement content and reminder/report emails may contain attendance-related personal data; use an appropriate retention and privacy policy.
+
 ## Reports and migration
 
 Sign in as a regular user and open **Import & export**. Choose the displayed quarter or all saved records. A PDF contains one page per month with weekday details, monthly defaults, shared holidays, actual and projected credit. All-record PDFs cover months with saved personal data, falling back to the current month for empty accounts. The PDF limit is 240 months.
@@ -21,15 +34,18 @@ Download JSON for migration. It contains saved attendance, future plans and mont
 | `TURSO_AUTH_TOKEN` | Database token. Mark sensitive. |
 | `DAYMARK_SETUP_KEY` | A unique high-entropy secret of at least 32 characters. Generate with `openssl rand -hex 32` locally and mark sensitive. Required only for initial setup. |
 | `APP_TIMEZONE` | IANA time zone for the attendance cutoff, default `Asia/Kolkata` |
+| `RESEND_API_KEY` | Resend API key for email features. Mark sensitive. |
+| `EMAIL_FROM` | Verified Resend sender, such as `Daymark <attendance@example.com>`. |
+| `CRON_SECRET` | Unique high-entropy secret of at least 32 characters for the scheduled reminder endpoint. Generate with `openssl rand -hex 32` and mark sensitive. |
 
 4. Deploy from the Vercel dashboard or run `npx vercel --prod` from this directory after linking and configuring the project. If the final domain changes, update `APP_ORIGIN` and redeploy. Redirect alternate domains to the canonical domain. Restrict preview and old deployment access in Vercel.
 5. Open the canonical HTTPS URL. Enter the private setup key, a personal username, and two different passwords of at least 15 characters. The administrator username is `admin`. Remove the setup key from Vercel after initialization and redeploy. The database also blocks a second setup. Never put the key in a URL, source file or public environment variable.
-6. Before inviting users, verify login and logout, create a test user as admin, save attendance and check it after a redeploy. Check that another account cannot see the entry. Verify your provider's backup retention, test restoring to an isolated database, configure Vercel Firewall limits for `/api/gateway` and enable usage alerts. Enable MFA on Vercel and Turso accounts.
+6. Before inviting users, verify login and logout, create a test user as admin, save attendance and check it after a redeploy. If email is enabled, test signup, email verification, password recovery, a PDF email, and one reminder in a non-production account. Vercel invokes `/api/cron` daily at 04:00 UTC and supplies `Authorization: Bearer $CRON_SECRET`; do not expose that endpoint elsewhere. Check that another account cannot see the entry. Verify your provider's backup retention, test restoring to an isolated database, configure Vercel Firewall limits for `/api/gateway` and enable usage alerts. Enable MFA on Vercel, Turso and Resend accounts.
 
 ## Security and operations
 
 - Hosted requests use HTTPS and an exact host allowlist. Writes require a matching browser Origin and JSON. Session cookies are host-only, Secure, HttpOnly and SameSite=Strict. Session identifiers are stored as hashes. Sessions expire after 30 minutes without active requests or 12 hours overall. Passive calendar refreshes do not extend sessions.
-- New passwords use salted scrypt. Existing local accounts can sign in with their previous password and upgrade via **Change password**. Password changes revoke all sessions. Use a password manager for admin credentials. There is no email recovery or built-in MFA.
+- New passwords use salted scrypt. Existing local accounts can sign in with their previous password and upgrade via **Change password**. Password changes revoke all sessions. User password recovery uses a single-use, 30-minute email link. Email links and administrator recovery keys are stored only as hashes. Generating a new administrator recovery key invalidates the previous key. Use a password manager for all credentials and recovery keys.
 - Login limits use shared 15-minute windows of 10 attempts per username and 40 per client IP including setup. Vercel must supply the trusted client IP. Avoid custom reverse proxies without reviewing forwarded headers. Edge rate limiting protects the function and database from request floods.
 - The `audit` table records login outcomes, password changes, account creation, and attendance and admin mutations. Older audit events are pruned after 90 days on successful login. Restrict database access because it contains personal data. Configure retention and backups to meet your own requirements. Expired plans are excluded from calculations. Monthly defaults still apply.
 - Keep secrets outside Git. Rotate the database token in Turso and Vercel, redeploy and revoke the old token. Use `npm audit --omit=dev` and `npm test` before releases. Tests use isolated local databases. They do not validate a live Turso account, Vercel routing, or provider security settings.
