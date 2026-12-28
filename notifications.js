@@ -2,6 +2,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { audit, check, digest, limit, statement } from './security.js';
 import { exportRecords } from './reports.js';
 import { loadQuarter } from './quarter.js';
+import { announcementEmail, reminderEmail, reportEmail } from './email-templates.js';
 
 export async function notifications(db, user, route, data, today, { send, base }) {
   if (route === 'GET /api/announcements')
@@ -18,8 +19,7 @@ export async function notifications(db, user, route, data, today, { send, base }
     const pdf = await exportRecords(db, user.name, today, data.scope, true);
     await send({
       to: [contact.email],
-      subject: `Daymark | Attendance report ${data.scope}`,
-      text: 'Your requested attendance report is attached. Keep this file private.',
+      ...reportEmail(user.name, data.scope, base),
       attachments: [{ filename: `daymark-${data.scope}.pdf`, content: pdf.toString('base64') }],
     });
     await db.execute(audit(user.name, 'email_report', data.scope));
@@ -55,28 +55,18 @@ export async function notifications(db, user, route, data, today, { send, base }
   let sent = 0;
   if (email) {
     const contacts = (await db.execute('SELECT email FROM contacts ORDER BY name')).rows;
+    const announcement = announcementEmail(title, body, base);
     for (let i = 0; i < contacts.length; i += 100) {
-      const batch = contacts
-        .slice(i, i + 100)
-        .map((c) => ({ to: [c.email], subject: `Daymark | ${title}`, text: `${body}\n\n${base}` }));
+      const batch = contacts.slice(i, i + 100).map((c) => ({ to: [c.email], ...announcement }));
       try {
         await send(batch, `announcement-${post.rows[0].id}-${i}`);
         sent += batch.length;
-      } catch {
-        return { sent, partial: true };
+      } catch (error) {
+        return { sent: sent + (error.sent ?? 0), partial: true };
       }
     }
   }
   return { sent };
-}
-function forecast(label, actual, projected, prediction) {
-  const percent = (s) => (s.percent === null ? 'N/A' : s.percent.toFixed(2) + '%');
-  const advice = !prediction.needed
-    ? 'On track for 60%.'
-    : prediction.possible
-      ? `Add ${prediction.needed} credited day(s) to your plan to reach 60%.`
-      : 'The remaining weekdays cannot cover the shortfall.';
-  return `${label} WFO through today ${percent(actual)}. Projected ${percent(projected)}. ${advice}`;
 }
 export async function scheduled(db, today, { send, base }, secret, auth) {
   check(
@@ -115,18 +105,10 @@ export async function scheduled(db, today, { send, base }, secret, auth) {
           Number(today.slice(0, 4)),
           Math.floor(month / 3) + 1,
         );
-        const text = [
-          `Review your attendance and plans for ${today}.`,
-          forecast(
-            'Month',
-            q.monthly[month % 3],
-            q.projection.monthly[month % 3],
-            q.prediction.monthly[month % 3],
-          ),
-          forecast('Quarter', q.summary, q.projection.summary, q.prediction.summary),
-          `Open Daymark to update attendance or turn off reminders in Email settings. ${base}`,
-        ].join('\n\n');
-        return { id, mail: { to: [c.email], subject: `Daymark | ${period} attendance reminder`, text } };
+        return {
+          id,
+          mail: { to: [c.email], ...reminderEmail(c.name, period, today, q, month % 3, base) },
+        };
       }),
     );
     // A stopped function may leave a claim behind. Allow retries after the function timeout.
@@ -153,7 +135,11 @@ export async function scheduled(db, today, { send, base }, secret, auth) {
       );
     } catch (error) {
       await db.batch(
-        batch.map((m) => statement("DELETE FROM deliveries WHERE id=? AND state='pending'", m.id)),
+        batch.map((m, index) =>
+          index < (error.sent ?? 0)
+            ? statement("UPDATE deliveries SET state='sent' WHERE id=?", m.id)
+            : statement("DELETE FROM deliveries WHERE id=? AND state='pending'", m.id),
+        ),
         'write',
       );
       throw error;

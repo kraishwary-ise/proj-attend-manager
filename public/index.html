@@ -82,11 +82,117 @@
           <small>ANNOUNCEMENTS</small>
           <div></div>
         </section>
-        <section id="summary" aria-live="polite"></section>
-        <div id="forecast" aria-live="polite"></div>
-        <div id="months"></div>
-        <section id="legend"></section>
-        <p id="hint"></p>
+        <div id="overview">
+          <div id="attendanceOverview">
+            <section id="summary" aria-live="polite"></section>
+            <div id="forecast" aria-live="polite"></div>
+          </div>
+          <button id="impactToggle" hidden aria-expanded="false" aria-controls="commute"></button>
+          <aside id="commute" hidden aria-labelledby="commuteTitle">
+            <div class="impactControls">
+              <div class="row"><small>COMMUTE IMPACT</small><span id="impactQuarter"></span></div>
+              <h2 id="commuteTitle">Your carbon footprint</h2>
+              <div class="impactMode">
+                <button id="actualImpact" aria-pressed="true">Actual</button>
+                <button id="plannedImpact" aria-pressed="false">Full quarter</button>
+              </div>
+              <label for="distance" class="row"
+                >Daily round trip <output id="distanceValue" for="distance"></output
+              ></label>
+              <input type="range" id="distance" min="0" max="200" step="1" value="20" />
+              <div class="vehicle">
+                <label
+                  >Fuel<select id="fuel">
+                    <option value="petrol">Petrol</option>
+                    <option value="diesel">Diesel</option>
+                  </select></label
+                >
+                <label
+                  >Mileage (km/L)<input
+                    id="mileage"
+                    type="number"
+                    inputmode="decimal"
+                    min="1"
+                    max="150"
+                    step="0.1"
+                    value="15"
+                    required
+                /></label>
+              </div>
+            </div>
+            <div class="impactTotals" aria-live="polite" aria-atomic="true">
+              <div class="impactHero">
+                <svg viewBox="0 0 80 80" aria-hidden="true" fill="none" stroke-width="7">
+                  <circle cx="40" cy="40" r="34" stroke="#d4e6de" />
+                  <circle
+                    id="impactRing"
+                    cx="40"
+                    cy="40"
+                    r="34"
+                    stroke="#16846f"
+                    pathLength="100"
+                    transform="rotate(-90 40 40)"
+                  />
+                  <path
+                    d="M30 51C15 31 43 30 54 23C57 45 46 58 32 51M26 57Q32 44 46 36"
+                    stroke="#12665e"
+                    stroke-width="3"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+                <div>CO₂ emitted<strong id="emitted"></strong><span id="avoidedPercent"></span></div>
+              </div>
+              <dl>
+                <div>
+                  <dt>Fuel saved</dt>
+                  <dd id="fuelSaved"></dd>
+                </div>
+                <div>
+                  <dt>CO₂ avoided</dt>
+                  <dd id="avoided"></dd>
+                </div>
+                <div>
+                  <dt>Office trips</dt>
+                  <dd id="trips"></dd>
+                </div>
+                <div>
+                  <dt>WFH days</dt>
+                  <dd id="remoteDays"></dd>
+                </div>
+              </dl>
+              <div id="tripSummary"></div>
+            </div>
+            <div class="impactNotes">
+              <div class="impactInsight">
+                <small id="insightTitle"></small>
+                <p id="impactTip"></p>
+              </div>
+              <details>
+                <summary>How estimates work</summary>
+                <p>
+                  Each office day, even a half-day, means one round trip. A day worked from home saves
+                  one trip compared with going in. Full days off and holidays are excluded. Full quarter
+                  includes plans and defaults.
+                </p>
+                <p>
+                  Estimated tailpipe CO₂ only. Litres = kilometres ÷ mileage. Each litre emits about 2.35
+                  kg CO₂ for petrol or 2.69 kg for diesel.
+                </p>
+                <p>
+                  The on-device model learns from this quarter’s office and home days, including
+                  defaults. It estimates future days without a plan or a monthly default. It never
+                  changes your calendar. Vehicle settings stay in this browser.
+                </p>
+              </details>
+            </div>
+          </aside>
+          <div id="calendarOverview">
+            <div id="months"></div>
+            <section id="legend"></section>
+            <p id="hint"></p>
+          </div>
+        </div>
       </main>
     </div>
     <dialog>

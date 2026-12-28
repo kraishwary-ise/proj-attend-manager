@@ -1,3 +1,4 @@
+import { accountEmail } from './email-templates.js';
 import {
   audit,
   check,
@@ -33,11 +34,6 @@ async function sendLink(db, purpose, email, name, config) {
   const { send, base } = config;
   check(send, 'Email is not configured.', 503);
   const key = token();
-  const action = {
-    signup: 'Finish signing up',
-    reset: 'Reset your password',
-    link: 'Verify your email',
-  }[purpose];
   const now = Date.now();
   await db.batch(
     [
@@ -56,8 +52,7 @@ async function sendLink(db, purpose, email, name, config) {
   try {
     await send({
       to: [email],
-      subject: `Daymark | ${action}`,
-      text: `${action}${purpose === 'link' ? ` for ${name}` : ''} using this private link within 30 minutes.\n\n${base}/#${purpose}=${key}\n\nIf you did not request this, ignore this email.`,
+      ...accountEmail(purpose, name, `${base}/#${purpose}=${key}`),
     });
   } catch (error) {
     await db.execute(statement('DELETE FROM links WHERE id=?', digest(key)));

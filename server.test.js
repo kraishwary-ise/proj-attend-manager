@@ -300,6 +300,8 @@ test('email signup, recovery, reports, reminders and announcements are available
   const email = 'member@example.test';
   await visitor('signup', 'POST', { email });
   const signupKey = sent.at(-1).text.match(/#signup=([a-f0-9]{64})/)[1];
+  assert.match(sent.at(-1).html, /Welcome to Daymark/);
+  assert.ok(sent.at(-1).html.includes(`href="https://daymark.example/#signup=${signupKey}"`));
   const memberPassword = password();
   await visitor('verify', 'POST', { key: signupKey, name: 'member', password: memberPassword });
   const member = client();
@@ -323,10 +325,12 @@ test('email signup, recovery, reports, reminders and announcements are available
   await member('login', 'POST', { name: email, password: replacement });
   const announcement = await admin('announcements', 'POST', {
     title: 'Office notice',
-    body: 'Review Friday plans.',
+    body: 'Review Friday plans.\n<em>Team A & B</em>',
     email: true,
   });
   assert.equal(announcement.sent, 1);
+  assert.ok(sent.at(-1).html.includes('Review Friday plans.<br>&lt;em&gt;Team A &amp; B&lt;/em&gt;'));
+  assert.ok(sent.at(-1).text.includes('<em>Team A & B</em>'));
   assert.equal((await member('announcements'))[0].title, 'Office notice');
   assert.equal((await fetch(base + '/api/cron')).status, 401);
   const cron = await fetch(base + '/api/cron', { headers: { authorization: `Bearer ${secret}` } });
@@ -345,6 +349,34 @@ test('email signup, recovery, reports, reminders and announcements are available
   await visitor('reset', 'POST', { key: resetKey, password: password() }, 400);
   const newAdmin = client();
   await newAdmin('login', 'POST', { name: 'admin', password: newAdminPassword });
+});
+
+test('retrying a partial reminder batch skips recipients already accepted by Gmail', async (t) => {
+  const secret = password();
+  const batches = [];
+  let key;
+  const send = async (message) => {
+    if (!Array.isArray(message)) {
+      key = message.text.split('#signup=')[1].slice(0, 64);
+      return;
+    }
+    batches.push(message.map((mail) => mail.to[0]));
+    if (batches.length === 1)
+      throw Object.assign(new Error('Delivery failed'), { status: 502, sent: 1 });
+  };
+  const { client, base } = await fixture(t, '2026-06-01', { send, cronSecret: secret });
+  for (const name of ['one', 'two']) {
+    const member = client();
+    const credentials = { name, password: password() };
+    await member('signup', 'POST', { email: `${name}@example.test` });
+    await member('verify', 'POST', { ...credentials, key });
+    await member('login', 'POST', credentials);
+    await member('preferences', 'POST', { weekly: true, monthly: false });
+  }
+  const run = () => fetch(base + '/api/cron', { headers: { authorization: `Bearer ${secret}` } });
+  assert.equal((await run()).status, 502);
+  assert.deepEqual(await (await run()).json(), { sent: 1 });
+  assert.deepEqual(batches, [['one@example.test', 'two@example.test'], ['two@example.test']]);
 });
 
 test('existing accounts verify their own address and invalidate reset links on password change', async (t) => {

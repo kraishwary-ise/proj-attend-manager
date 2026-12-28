@@ -1,4 +1,7 @@
+import { commutePanel } from './commute.js';
+
 const $ = (selector) => document.querySelector(selector);
+let updateCommute;
 const types = {
   office: 'Office',
   home: 'Work from home',
@@ -144,6 +147,10 @@ async function start() {
     return;
   }
   admin = session.user.role === 'admin';
+  if (!admin) {
+    updateCommute = commutePanel(session.user.name);
+    $('#dashboard').classList.add('withCommute');
+  }
   emailEnabled = session.emailEnabled;
   $('#identity').textContent = session.user.name;
   $('#settings').hidden = $('#add').hidden = !admin;
@@ -302,11 +309,18 @@ async function refresh(background = false) {
   const request = ++revision;
   const year = Math.floor(quarter / 4),
     q = quarter % 4;
-  const result = await api(`quarter/${year}/${q + 1}`, 'GET', undefined, background);
+  const upcoming = !admin && quarter > current();
+  const [result, history] = await Promise.all([
+    api(`quarter/${year}/${q + 1}`, 'GET', undefined, background),
+    upcoming
+      ? api(`quarter/${Math.floor(current() / 4)}/${(current() % 4) + 1}`, 'GET', undefined, true)
+      : null,
+  ]);
   if (request !== revision) return;
   ({ entries, today } = result);
   $('#error').textContent = '';
   $('#quarter').textContent = `Q${q + 1} ${year}`;
+  updateCommute?.(result, history ?? result, $('#quarter').textContent, upcoming);
   $('#current').disabled = quarter === current();
   $('#prev').disabled = quarter === 4000;
   $('#next').disabled = quarter === 39999;

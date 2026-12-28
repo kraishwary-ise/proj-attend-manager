@@ -2,9 +2,39 @@
 
 Run `npm ci`, `npm test` and `npm start` with Node.js 22. Open http://127.0.0.1:3000. Local development uses the existing `daymark.sqlite` file and the computer's time zone. Keep the development server on loopback. Local setup assumes a trusted computer.
 
+## Commute impact
+
+The user dashboard estimates quarterly driving emissions and fuel saved. On smaller screens, expand **Commute** above the calendar. Set the daily **round trip** in kilometres and adjust the fuel and mileage. The starting values are 20 km, petrol and 15 km/L. Settings are stored per username in this browser and apply across quarters.
+
+**Actual** counts workdays through today. **Full quarter** adds future plans and defaults. Any office visit counts as one round trip, including half-days. Working from home avoids one trip relative to driving every workday. Implicit WFH counts, so correct missing attendance for accurate estimates. Full leave days and holidays count as neither. These estimates use tailpipe CO₂ only, with rounded [EPA fuel factors](https://www.epa.gov/greenvehicles/greenhouse-gas-emissions-typical-passenger-vehicle) of 2.35 kg/L for petrol and 2.69 kg/L for diesel. They exclude fuel production and home energy use.
+
+**AI outlook** uses a local Bayesian weekday model to estimate trips on future days without plans or explicit month defaults. It learns from current-quarter office and home days, including defaulted days. Each weekday rate is smoothed with two observations at the overall office rate. It needs at least five workdays and one explicit work entry or work default. Until then, the panel shows a commute tip. This estimate never changes attendance, plans or WFO targets. No external AI service receives user data.
+
 ## Email, reminders and announcements
 
-Verify a sending domain in Resend and configure `RESEND_API_KEY` and `EMAIL_FROM` to enable delivery. The Resend test sender only reaches the account owner. Check the daily and monthly limits on your plan before broadcasting. Each recipient counts toward the quota. Disable click tracking for authentication emails so private links remain intact.
+### Gmail on localhost and Vercel
+
+Enable Google 2-Step Verification and create a [Google App Password](https://myaccount.google.com/apppasswords) for Daymark. Use a dedicated sender account for small groups. Gmail imposes sending limits, and large broadcasts can exceed the function timeout.
+
+For local development, put these settings in `.env.local` in the project root. Fill in your Gmail address and 16-character App Password. Never use your normal Google password. Keep the file private. Git and Vercel ignore it.
+
+```dotenv
+EMAIL_PROVIDER=gmail
+SMTP_USER=
+SMTP_PASS=
+```
+
+Restart `npm start` after changing the file. Shell environment variables take precedence. Open http://127.0.0.1:3000 and use **Email settings** to verify an existing account or **Sign up with email** for a new one. Delivery is real, so use a mailbox you control. Local email links open on the machine running Daymark. Keep the server running and open the link on that machine.
+
+On Vercel, enter the same three settings separately under **Project Settings → Environment Variables → Production**, mark `SMTP_PASS` sensitive and redeploy. Keep `APP_ORIGIN` set to the deployed HTTPS origin. Local and hosted accounts are separate. Gmail defaults to `smtp.gmail.com` on port 465 with TLS. Port 587 with `SMTP_SECURE=false` requires STARTTLS. The sender defaults to the authenticated Gmail address. Remove any old Resend `EMAIL_FROM` override when switching.
+
+### Resend and delivery settings
+
+Existing deployments default to Resend when `EMAIL_PROVIDER` is absent. Verify a sending domain and configure `RESEND_API_KEY` and `EMAIL_FROM`. The Resend test sender only reaches the account owner. Disable click tracking for authentication emails so private links remain intact. Each recipient counts toward provider quotas.
+
+### Using email features
+
+Gmail and Resend deliver both HTML and plain-text versions. The welcome email doubles as the signup verification email. The templates use inline styles and no remote images. Account emails include a copyable link in case the button does not work.
 
 - After initial setup, select **Sign up with email**. Open the verification link within 30 minutes, then choose a username and password. Daymark signs you in as a regular user. Existing users can link an address in **Email settings** with their current password. Open the verification link while signed in to the same account.
 - Sign in with your username or verified email. **Forgot password?** sends a single-use reset link to the verified address. Password resets sign out existing sessions.
@@ -34,8 +64,11 @@ Download JSON for migration. It contains saved attendance, future plans and mont
 | `TURSO_AUTH_TOKEN` | Database token. Mark sensitive. |
 | `DAYMARK_SETUP_KEY` | A unique high-entropy secret of at least 32 characters. Generate with `openssl rand -hex 32` locally and mark sensitive. Required only for initial setup. |
 | `APP_TIMEZONE` | IANA time zone for the attendance cutoff, default `Asia/Kolkata` |
-| `RESEND_API_KEY` | Resend API key for email features. Mark sensitive. |
-| `EMAIL_FROM` | Verified Resend sender, such as `Daymark <attendance@example.com>`. |
+| `EMAIL_PROVIDER` | `gmail` or `resend` (default). |
+| `SMTP_USER` | Gmail sender address for Gmail delivery. |
+| `SMTP_PASS` | Google App Password for Gmail delivery. Mark sensitive. |
+| `RESEND_API_KEY` | Resend only. Mark sensitive. |
+| `EMAIL_FROM` | Required for Resend. Optional for Gmail if using an authorized sender alias. |
 | `CRON_SECRET` | Unique high-entropy secret of at least 32 characters for the scheduled reminder endpoint. Generate with `openssl rand -hex 32` and mark sensitive. |
 
 4. Deploy from the Vercel dashboard or run `npx vercel --prod` from this directory after linking and configuring the project. If the final domain changes, update `APP_ORIGIN` and redeploy. Redirect alternate domains to the canonical domain. Restrict preview and old deployment access in Vercel.

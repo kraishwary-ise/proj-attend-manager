@@ -1,4 +1,4 @@
-import { resend } from '../email.js';
+import { emailSender } from '../email.js';
 import { createClient } from '@libsql/client/web';
 import { createHandler } from '../daymark.js';
 
@@ -28,7 +28,7 @@ export function hostedConfig(env) {
     database: { url: `https://${database.host}`, authToken },
     options: {
       origin,
-      send: resend(env),
+      send: emailSender(env),
       cronSecret: env.CRON_SECRET,
       setupKey: env.DAYMARK_SETUP_KEY,
       clock: () => format.format(new Date()),

@@ -1,4 +1,4 @@
-import { resend } from './email.js';
+import { emailSender } from './email.js';
 import { createServer } from 'node:http';
 import { createClient } from '@libsql/client';
 import { readFileSync } from 'node:fs';
@@ -8,6 +8,7 @@ const assets = new Map(
   Object.entries({
     '/': 'index.html',
     '/app.js': 'app.js',
+    '/commute.js': 'commute.js',
     '/style.css': 'style.css',
     '/city.svg': 'city.svg',
   }).map(([url, file]) => [
@@ -45,9 +46,17 @@ export function createApp(file, clock, options = {}) {
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   process.umask(0o077);
+  try {
+    process.loadEnvFile('.env.local');
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
   const port = Number(process.env.PORT || 3000);
+  const send = emailSender(process.env);
+  if (process.env.EMAIL_PROVIDER && !send)
+    console.warn('Email disabled. Check the email provider settings.');
   createApp('daymark.sqlite', undefined, {
-    send: resend(process.env),
+    send,
     cronSecret: process.env.CRON_SECRET,
     mailOrigin: `http://127.0.0.1:${port}`,
   }).listen(port, '127.0.0.1', () => console.log(`Daymark running at http://127.0.0.1:${port}`));
