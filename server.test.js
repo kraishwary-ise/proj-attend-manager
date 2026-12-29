@@ -287,6 +287,63 @@ test('direct API calls enforce roles, ownership and logout', async (t) => {
   await user(quarter, 'GET', undefined, 401);
 });
 
+test('signup requires manual approval without a sender and never replaces existing credentials', async (t) => {
+  const { admin, user, client } = await fixture(t);
+  const visitor = client(),
+    email = 'new@example.test',
+    pass = password();
+  const login = { name: email.toUpperCase(), password: pass };
+  await visitor('signup', 'POST', { email: 'invalid', password: pass }, 400);
+  await visitor('signup', 'POST', { email, password: 'short' }, 400);
+  await visitor('signup', 'POST', { email, password: pass, role: 'admin' }, 400);
+  const { reference } = await visitor('signup', 'POST', { email: login.name, password: pass });
+  await visitor('signup', 'POST', { email, password: password() }, 409);
+  const wrong = await visitor('login', 'POST', { ...login, password: password() }, 401);
+  assert.doesNotMatch(wrong.error, /pending/i);
+  const pending = await visitor('login', 'POST', login, 403);
+  assert.ok(pending.error.includes(reference));
+  await visitor('registrations', 'GET', undefined, 401);
+  await user('registrations', 'GET', undefined, 403);
+  const [request] = await admin('registrations');
+  assert.deepEqual(Object.keys(request).sort(), ['created', 'email', 'id']);
+  assert.equal(request.email, email);
+  assert.equal(reference, request.id.slice(0, 10));
+  const decision = { id: request.id, decision: 'approve' };
+  await user('registrations', 'POST', decision, 403);
+  await user('registrations', 'POST', { ...decision, decision: 'reject' }, 403);
+  await admin('registrations', 'POST', decision);
+  await admin('registrations', 'POST', decision, 409);
+  await visitor('login', 'POST', login);
+  assert.equal((await visitor('session')).user.role, 'user');
+  assert.equal((await visitor('email')).contact, null);
+  await visitor('signup', 'POST', { email, password: password() }, 409);
+  await visitor('password', 'POST', { current: pass, password: password() });
+  assert.deepEqual(await admin('registrations'), []);
+});
+
+test('a rejected request cannot be approved after reapplication', async (t) => {
+  const { admin, client } = await fixture(t),
+    guest = client();
+  const data = { email: 'reapply@example.test', password: password() };
+  await guest('signup', 'POST', data);
+  const [{ id }] = await admin('registrations');
+  await admin('registrations', 'POST', { id, decision: 'reject' });
+  await guest('login', 'POST', { name: data.email, password: data.password }, 401);
+  await guest('signup', 'POST', data);
+  await admin('registrations', 'POST', { id, decision: 'approve' }, 409);
+  assert.equal((await admin('registrations')).length, 1);
+});
+
+async function approvedMember(admin, member, email, pass, sent) {
+  await member('signup', 'POST', { email, password: pass });
+  const [{ id }] = await admin('registrations');
+  await admin('registrations', 'POST', { id, decision: 'approve' });
+  await member('login', 'POST', { name: email, password: pass });
+  await member('link-email', 'POST', { email, current: pass });
+  const key = sent.at(-1).text.match(/#link=([a-f0-9]{64})/)[1];
+  await member('confirm-email', 'POST', { key });
+}
+
 test('email signup, recovery, reports, reminders and announcements are available to users only', async (t) => {
   const sent = [];
   const secret = randomBytes(32).toString('hex');
@@ -298,14 +355,10 @@ test('email signup, recovery, reports, reminders and announcements are available
   });
   const visitor = client();
   const email = 'member@example.test';
-  await visitor('signup', 'POST', { email });
-  const signupKey = sent.at(-1).text.match(/#signup=([a-f0-9]{64})/)[1];
-  assert.match(sent.at(-1).html, /Welcome to Daymark/);
-  assert.ok(sent.at(-1).html.includes(`href="https://daymark.example/#signup=${signupKey}"`));
-  const memberPassword = password();
-  await visitor('verify', 'POST', { key: signupKey, name: 'member', password: memberPassword });
   const member = client();
-  await member('login', 'POST', { name: email, password: memberPassword });
+  const memberPassword = password();
+  await approvedMember(admin, member, email, memberPassword, sent);
+  assert.equal(sent.length, 1);
   await member('preferences', 'POST', { weekly: true, monthly: true });
   await member('email-report', 'POST', { scope: '2026-Q2', to: 'other@example.test' });
   assert.deepEqual(sent.at(-1).to, [email]);
@@ -315,7 +368,6 @@ test('email signup, recovery, reports, reminders and announcements are available
   );
   await member('announcements', 'POST', { title: 'Hi', body: 'Hello', email: true }, 403);
   await member('recovery-key', 'POST', { current: memberPassword }, 403);
-  await visitor('verify', 'POST', { key: signupKey, name: 'another', password: password() }, 400);
   assert.equal(sent.at(-1).attachments[0].filename, 'daymark-2026-Q2.pdf');
   await visitor('forgot', 'POST', { email });
   const resetKey = sent.at(-1).text.match(/#reset=([a-f0-9]{64})/)[1];
@@ -351,26 +403,23 @@ test('email signup, recovery, reports, reminders and announcements are available
   await newAdmin('login', 'POST', { name: 'admin', password: newAdminPassword });
 });
 
-test('retrying a partial reminder batch skips recipients already accepted by Gmail', async (t) => {
+test('retrying a partial reminder batch skips recipients already accepted by the sender', async (t) => {
   const secret = password();
   const batches = [];
-  let key;
+  const sent = [];
   const send = async (message) => {
     if (!Array.isArray(message)) {
-      key = message.text.split('#signup=')[1].slice(0, 64);
+      sent.push(message);
       return;
     }
     batches.push(message.map((mail) => mail.to[0]));
     if (batches.length === 1)
       throw Object.assign(new Error('Delivery failed'), { status: 502, sent: 1 });
   };
-  const { client, base } = await fixture(t, '2026-06-01', { send, cronSecret: secret });
+  const { admin, client, base } = await fixture(t, '2026-06-01', { send, cronSecret: secret });
   for (const name of ['one', 'two']) {
     const member = client();
-    const credentials = { name, password: password() };
-    await member('signup', 'POST', { email: `${name}@example.test` });
-    await member('verify', 'POST', { ...credentials, key });
-    await member('login', 'POST', credentials);
+    await approvedMember(admin, member, `${name}@example.test`, password(), sent);
     await member('preferences', 'POST', { weekly: true, monthly: false });
   }
   const run = () => fetch(base + '/api/cron', { headers: { authorization: `Bearer ${secret}` } });
@@ -393,10 +442,11 @@ test('existing accounts verify their own address and invalidate reset links on p
   await user('link-email', 'POST', { email, current: userPassword });
   const key = sent[0].text.match(/#link=([a-f0-9]{64})/)[1];
   await visitor('confirm-email', 'POST', { key }, 401);
-  await visitor('verify', 'POST', { key, name: 'wrong', password: password() }, 400);
+  await visitor('verify', 'POST', { key, name: 'wrong', password: password() }, 401);
   await user('confirm-email', 'POST', { key });
   await user('confirm-email', 'POST', { key }, 400);
   assert.deepEqual((await user('email')).contact, { email, weekly: 0, monthly: 0 });
+  await visitor('signup', 'POST', { email, password: password() }, 409);
   await visitor('login', 'POST', { name: email.toUpperCase(), password: userPassword });
   await admin('holidays/2026-01-30', 'PUT');
   assert.deepEqual((await user(quarter)).prediction.monthly[0], {

@@ -70,7 +70,8 @@ function notice(target, message) {
 }
 function linkFromLocation() {
   const values = new URLSearchParams(location.hash.slice(1));
-  const kind = ['signup', 'reset', 'link'].find((key) => values.has(key));
+  if (values.has('signup')) history.replaceState(null, '', location.pathname + location.search);
+  const kind = ['reset', 'link'].find((key) => values.has(key));
   if (!kind) {
     const key = sessionStorage.getItem('daymark-email-link');
     return key ? { kind: 'link', key } : null;
@@ -82,23 +83,6 @@ function linkFromLocation() {
 }
 function openPublicFlow(kind, key) {
   const flows = {
-    signup: {
-      title: 'Finish signing up',
-      fields:
-        '<label>Username<input name="name" autocomplete="username" maxlength="32" required></label><label>Password (15–128 characters)<input name="password" type="password" autocomplete="new-password" minlength="15" maxlength="128" required></label>',
-      submit: async (data) => {
-        await api('verify', 'POST', { ...data, key });
-        try {
-          await api('login', 'POST', data);
-          sessionChanged();
-        } catch {
-          notice(
-            '#authNotice',
-            'Your account is ready. Sign in with your username or verified email address.',
-          );
-        }
-      },
-    },
     reset: {
       title: 'Choose a new password',
       fields:
@@ -129,12 +113,7 @@ async function start() {
     $('#setupField').hidden = !session.requiresKey;
     $('#setupField input').disabled = !session.requiresKey;
     $('#authActions').hidden = setup;
-    $('#signup').hidden = $('#forgot').hidden = !session.emailEnabled;
-    if (!setup && !session.emailEnabled)
-      notice(
-        '#authNotice',
-        'Email signup and email recovery are unavailable until a sender is configured.',
-      );
+    $('#forgot').hidden = !session.emailEnabled;
     if (setup) {
       $('#loginLabel').textContent = 'Username';
       $('#login [name=name]').maxLength = 32;
@@ -187,7 +166,7 @@ async function start() {
     }
   } else if (link) openPublicFlow(link.kind, link.key);
   quarter = current();
-  await Promise.all([refresh(), loadAnnouncements()]);
+  await Promise.all([refresh(), loadAnnouncements(), loadRegistrations()]);
 }
 const accounts = new BroadcastChannel('daymark-session');
 accounts.onmessage = () => location.reload();
@@ -209,11 +188,17 @@ $('#signup').onclick = () =>
   modal(
     'ACCOUNT',
     'Sign up with email',
-    '<label>Email address<input name="email" type="email" autocomplete="email" maxlength="254" required></label><p>We will send a private link to finish setting up your user account. Administrators are created only during first-time setup.</p>',
-    'Send sign-up link',
+    '<label>Email address<input name="email" type="email" autocomplete="email" maxlength="254" required></label><p>An administrator must approve your request before you can sign in. No email will be sent.</p><label>Password (15–128 characters)<input name="password" type="password" autocomplete="new-password" minlength="15" maxlength="128" required></label>',
+    'Request access',
     async (data) => {
-      await api('signup', 'POST', data);
-      notice('#authNotice', 'If that email can be registered, a sign-up link is on its way.');
+      const { reference } = await api('signup', 'POST', data);
+      $('#login .error').textContent = '';
+      $('#login [name=name]').value = data.email.trim();
+      $('#login [name=password]').value = '';
+      notice(
+        '#authNotice',
+        `Pending admin approval. Share reference ${reference} with your administrator. Once approved, sign in with your email and password.`,
+      );
     },
   );
 $('#forgot').onclick = () =>
@@ -568,6 +553,12 @@ $('#email').onclick = async () => {
           notice('#accountStatus', 'If the address is available, a verification link is on its way.');
         },
       );
+      const identity = $('#identity').textContent;
+      if (identity.includes('@')) {
+        const field = $('#fields [name=email]');
+        field.value = identity;
+        field.readOnly = true;
+      }
       return;
     }
     modal(
@@ -656,9 +647,53 @@ async function loadAnnouncements(background = false) {
   }
   section.hidden = !announcements.length;
 }
+async function loadRegistrations(background = false) {
+  if (!admin) return;
+  const requests = await api('registrations', 'GET', undefined, background);
+  const section = $('#registrations');
+  section.hidden = false;
+  $('#pendingCount').textContent = requests.length;
+  const list = section.querySelector('div');
+  list.replaceChildren();
+  if (!requests.length) list.textContent = 'No requests awaiting review.';
+  for (const { email, created, id } of requests) {
+    const row = document.createElement('article');
+    row.className = 'row';
+    const info = document.createElement('div');
+    const address = document.createElement('strong');
+    address.textContent = email;
+    info.append(
+      address,
+      document.createElement('br'),
+      `${new Date(created).toLocaleString()} · Ref ${id.slice(0, 10)}`,
+    );
+    const actions = document.createElement('div');
+    actions.className = 'row';
+    for (const decision of ['approve', 'reject']) {
+      const button = document.createElement('button');
+      button.textContent = decision === 'approve' ? 'Approve' : 'Reject';
+      if (decision === 'approve') button.className = 'primary';
+      button.onclick = async () => {
+        if (decision === 'reject' && !confirm(`Reject ${email}? They can apply again.`)) return;
+        for (const item of actions.children) item.disabled = true;
+        try {
+          await api('registrations', 'POST', { id, decision });
+          notice('#accountStatus', `${email} ${decision === 'approve' ? 'approved' : 'rejected'}.`);
+          await loadRegistrations();
+        } catch (error) {
+          report(error);
+          for (const item of actions.children) item.disabled = false;
+        }
+      };
+      actions.append(button);
+    }
+    row.append(info, actions);
+    list.append(row);
+  }
+}
 function sync() {
   if (!document.hidden && !$('#dashboard').hidden && !$('dialog').open && !$('.date select:focus')) {
-    Promise.all([refresh(true), loadAnnouncements(true)]).catch(report);
+    Promise.all([refresh(true), loadAnnouncements(true), loadRegistrations(true)]).catch(report);
   }
 }
 window.addEventListener('focus', sync);

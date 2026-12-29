@@ -25,11 +25,7 @@ async function passwordHash(password, salt) {
   const options = salt.startsWith('v2:') ? { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 } : {};
   return derive(password, salt, 64, options);
 }
-export async function credentials(name, password) {
-  check(
-    typeof name === 'string' && namePattern.test(name),
-    'Use 1–32 letters, numbers, dots, underscores or hyphens.',
-  );
+export async function credentials(password) {
   check(
     typeof password === 'string' && password.length >= 15 && password.length <= 128,
     'Use 15–128 characters for the password.',
@@ -38,11 +34,15 @@ export async function credentials(name, password) {
   return [salt, await passwordHash(password, salt)];
 }
 export async function newUser(name, password, role) {
+  check(
+    typeof name === 'string' && namePattern.test(name),
+    'Use 1–32 letters, numbers, dots, underscores or hyphens.',
+  );
   return statement(
     'INSERT INTO users(name,role,salt,hash) VALUES (?,?,?,?)',
     name,
     role,
-    ...(await credentials(name, password)),
+    ...(await credentials(password)),
   );
 }
 export async function verify(row, password) {
@@ -134,14 +134,25 @@ export async function authenticate(db, req, res, route, data, { origin, setupKey
             await db.execute(
               statement('SELECT name FROM contacts WHERE email=?', name.trim().toLowerCase()),
             )
-          ).rows[0]?.name ?? name;
+          ).rows[0]?.name ?? name.trim().toLowerCase();
       await limit(db, 'login:' + name, 10, now);
-      const row = (await db.execute(statement('SELECT * FROM users WHERE name=?', name))).rows[0];
-      verifiedSalt = row?.salt;
+      const row = (
+        await db.execute(
+          statement(
+            `SELECT salt,hash,NULL AS pending FROM users WHERE name=?
+             UNION ALL SELECT salt,hash,id FROM registrations WHERE email=? LIMIT 1`,
+            name,
+            name,
+          ),
+        )
+      ).rows[0];
       if (!(await verify(row, password))) {
         await db.execute(audit(null, 'login_failed', digest(name)));
         check(false, 'Incorrect username or password.', 401);
       }
+      if (row.pending)
+        check(false, `Pending admin approval. Your reference is ${row.pending.slice(0, 10)}.`, 403);
+      verifiedSalt = row.salt;
     }
     const key = token();
     const results = await db.batch(
@@ -196,7 +207,7 @@ export async function authenticate(db, req, res, route, data, { origin, setupKey
     await limit(db, 'change:' + user.name, 8, now);
     const row = (await db.execute(statement('SELECT * FROM users WHERE name=?', user.name))).rows[0];
     check(await verify(row, data.current), 'Incorrect current password.', 403);
-    const values = await credentials(user.name, data.password);
+    const values = await credentials(data.password);
     await db.batch(
       [
         statement('UPDATE users SET salt=?,hash=? WHERE name=?', ...values, user.name),

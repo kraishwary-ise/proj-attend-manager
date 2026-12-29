@@ -53,8 +53,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   const port = Number(process.env.PORT || 3000);
   const send = emailSender(process.env);
-  if (process.env.EMAIL_PROVIDER && !send)
-    console.warn('Email disabled. Check the email provider settings.');
   createApp('daymark.sqlite', undefined, {
     send,
     cronSecret: process.env.CRON_SECRET,

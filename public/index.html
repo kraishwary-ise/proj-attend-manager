@@ -17,7 +17,7 @@
         <h1 id="welcome"></h1>
         <p id="intro"></p>
         <label
-          ><span id="loginLabel">Username or verified email</span
+          ><span id="loginLabel">Username or email</span
           ><input name="name" autocomplete="username" maxlength="254" required
         /></label>
         <label
@@ -77,6 +77,14 @@
         </section>
         <p id="error" class="error" role="alert"></p>
         <p id="accountStatus" role="status"></p>
+        <details id="registrations" hidden>
+          <summary>Pending requests (<span id="pendingCount">0</span>)</summary>
+          <p>
+            Confirm the applicant’s identity and request reference through a trusted channel before
+            approving.
+          </p>
+          <div></div>
+        </details>
         <div id="importStatus" role="status"></div>
         <section id="announcements" hidden aria-live="polite">
           <small>ANNOUNCEMENTS</small>

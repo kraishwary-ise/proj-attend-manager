@@ -45,12 +45,6 @@ ${privateLink ? `<p style="font-size:13px;color:#526d68;margin:20px 0 0;line-hei
 
 export function accountEmail(purpose, name, url) {
   const copy = {
-    signup: {
-      title: 'Welcome to Daymark!',
-      intro:
-        'Plan your office days, track attendance and see how close you are to your 60% target. Verify your email to choose a username and password.',
-      action: 'Finish signing up',
-    },
     reset: {
       title: 'Reset your password',
       intro: `Hi ${name}, we received a request to reset your Daymark password. Choose a new password to sign back in.`,

@@ -1,17 +1,8 @@
 import { accountEmail } from './email-templates.js';
-import {
-  audit,
-  check,
-  credentials,
-  digest,
-  limit,
-  newUser,
-  statement,
-  token,
-  verify,
-} from './security.js';
+import { audit, check, credentials, digest, limit, statement, token, verify } from './security.js';
 
 export const accountSchema = `
+CREATE TABLE IF NOT EXISTS registrations(id TEXT PRIMARY KEY,email TEXT UNIQUE NOT NULL,salt TEXT NOT NULL,hash BLOB NOT NULL,created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS contacts(name TEXT PRIMARY KEY,email TEXT UNIQUE NOT NULL,weekly INTEGER DEFAULT 0,monthly INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS links(id TEXT PRIMARY KEY,purpose TEXT,email TEXT,name TEXT,expires INTEGER);
 CREATE INDEX IF NOT EXISTS link_expiry ON links(expires);
@@ -65,7 +56,6 @@ export async function publicAccount(db, route, data, config, ip) {
   await limit(db, 'mail-ip:' + ip, 30, now);
   const action = route.slice('POST /api/'.length);
   if (action === 'signup' || action === 'forgot') {
-    check(config.send, 'Email is not configured.', 503);
     const email = emailAddress(data.email);
     check(!('role' in data), 'Public signup is for users only.');
     await limit(db, 'email:' + email, 4, now);
@@ -74,6 +64,39 @@ export async function publicAccount(db, route, data, config, ip) {
       'Complete first-time setup first.',
       403,
     );
+    if (action === 'signup') {
+      const id = token();
+      const [salt, hash] = await credentials(data.password);
+      const [request] = await db.batch(
+        [
+          statement(
+            `INSERT OR IGNORE INTO registrations(id,email,salt,hash,created)
+          SELECT ?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM users WHERE name=?)
+          AND NOT EXISTS(SELECT 1 FROM contacts WHERE email=?)`,
+            id,
+            email,
+            salt,
+            hash,
+            now,
+            email,
+            email,
+          ),
+          statement(
+            "INSERT INTO audit(at,action,subject) SELECT ?,'signup_requested',? WHERE changes()>0",
+            now,
+            id,
+          ),
+        ],
+        'write',
+      );
+      check(
+        request.rowsAffected,
+        'This address is unavailable or already pending. Contact your administrator.',
+        409,
+      );
+      return { reference: id.slice(0, 10) };
+    }
+    check(config.send, 'Email is not configured.', 503);
     const contact = (
       await db.execute(
         statement(
@@ -82,8 +105,7 @@ export async function publicAccount(db, route, data, config, ip) {
         ),
       )
     ).rows[0];
-    if (action === 'signup' && !contact) await sendLink(db, 'signup', email, null, config);
-    if (action === 'forgot' && contact) await sendLink(db, 'reset', email, contact.name, config);
+    if (contact) await sendLink(db, 'reset', email, contact.name, config);
     return {};
   }
   check(typeof data.key === 'string' && /^[a-f0-9]{64}$/.test(data.key), invalid);
@@ -94,7 +116,7 @@ export async function publicAccount(db, route, data, config, ip) {
         .length,
       invalid,
     );
-    const values = await credentials('admin', data.password);
+    const values = await credentials(data.password);
     const [changed] = await db.batch(
       [
         statement(
@@ -120,63 +142,65 @@ export async function publicAccount(db, route, data, config, ip) {
   }
   const link = (await db.execute(statement('SELECT * FROM links WHERE id=? AND expires>?', id, now)))
     .rows[0];
-  check(link && link.purpose === (action === 'verify' ? 'signup' : action), invalid);
-
-  if (action === 'reset') {
-    const values = await credentials(link.name, data.password);
-    const valid =
-      "EXISTS(SELECT 1 FROM links JOIN contacts USING(name,email) WHERE id=? AND expires>? AND purpose='reset')";
-    const params = [id, Date.now()];
-    const [changed] = await db.batch(
-      [
-        statement(
-          `UPDATE users SET salt=?,hash=? WHERE name=? AND role='user' AND ${valid}`,
-          ...values,
-          link.name,
-          ...params,
-        ),
-        statement(`DELETE FROM sessions WHERE name=? AND ${valid}`, link.name, ...params),
-        statement(
-          `INSERT INTO audit(at,actor,action) SELECT ?,?,'email_reset' WHERE ${valid}`,
-          now,
-          link.name,
-          ...params,
-        ),
-        statement(`DELETE FROM links WHERE name=? AND ${valid}`, link.name, ...params),
-      ],
-      'write',
-    );
-    check(changed.rowsAffected, invalid);
-    return {};
-  }
-  check(action === 'verify' && !('role' in data), invalid);
-  const user = await newUser(data.name, data.password, 'user');
-  // Both inserts depend on the unconsumed link. A uniqueness failure rolls back the batch.
+  check(action === 'reset' && link?.purpose === 'reset', invalid);
+  const values = await credentials(data.password);
+  const valid =
+    "EXISTS(SELECT 1 FROM links JOIN contacts USING(name,email) WHERE id=? AND expires>? AND purpose='reset')";
   const params = [id, Date.now()];
-  const [created] = await db.batch(
+  const [changed] = await db.batch(
     [
       statement(
-        'INSERT INTO users(name,role,salt,hash) SELECT ?,?,?,? FROM links WHERE id=? AND expires>?',
-        ...user.args,
+        `UPDATE users SET salt=?,hash=? WHERE name=? AND role='user' AND ${valid}`,
+        ...values,
+        link.name,
         ...params,
       ),
+      statement(`DELETE FROM sessions WHERE name=? AND ${valid}`, link.name, ...params),
       statement(
-        'INSERT INTO contacts(name,email) SELECT ?,email FROM links WHERE id=? AND expires>?',
-        data.name,
-        ...params,
-      ),
-      statement(
-        "INSERT INTO audit(at,actor,action) SELECT ?,?,'email_signup' FROM links WHERE id=? AND expires>?",
+        `INSERT INTO audit(at,actor,action) SELECT ?,?,'email_reset' WHERE ${valid}`,
         now,
-        data.name,
+        link.name,
         ...params,
       ),
-      statement("DELETE FROM links WHERE email=? AND purpose='signup'", link.email),
+      statement(`DELETE FROM links WHERE name=? AND ${valid}`, link.name, ...params),
     ],
     'write',
   );
-  check(created.rowsAffected, invalid);
-  return { name: data.name };
+  check(changed.rowsAffected, invalid);
+  return {};
+}
+
+export async function registrations(db, user, route, data) {
+  check(user.role === 'admin', 'Admin access required.', 403);
+  if (route === 'GET /api/registrations')
+    return (await db.execute('SELECT id,email,created FROM registrations ORDER BY created')).rows;
+  const { id, decision } = data;
+  check(typeof id === 'string' && ['approve', 'reject'].includes(decision));
+  const operations = [];
+  if (decision === 'approve') {
+    // Only mailbox verification creates a contact eligible for recovery and notifications.
+    operations.push(
+      statement(
+        `INSERT INTO users(name,role,salt,hash)
+      SELECT email,'user',salt,hash FROM registrations WHERE id=?
+      AND NOT EXISTS(SELECT 1 FROM contacts WHERE contacts.email=registrations.email)`,
+        id,
+      ),
+    );
+  }
+  operations.push(
+    statement(
+      `INSERT INTO audit(at,actor,action,subject) SELECT ?,?,?,email FROM registrations WHERE id=?${decision === 'approve' ? ' AND changes()>0' : ''}`,
+      Date.now(),
+      user.name,
+      decision === 'approve' ? 'signup_approved' : 'signup_rejected',
+      id,
+    ),
+    statement('DELETE FROM registrations WHERE id=? AND changes()>0', id),
+  );
+  const results = await db.batch(operations, 'write');
+  check(results.at(-1).rowsAffected, 'Request already handled or email already linked.', 409);
+  return {};
 }
 
 export async function accountSettings(db, user, route, data, config) {
@@ -217,6 +241,7 @@ export async function accountSettings(db, user, route, data, config) {
     check(!contact, 'Email already verified.');
     const email = emailAddress(data.email);
     await limit(db, 'email:' + email, 4, now);
+    check(!name.includes('@') || name === email, 'Verify your sign-in email address.');
     await limit(db, 'link:' + name, 5, now);
     const row = (await db.execute(statement('SELECT * FROM users WHERE name=?', name))).rows[0];
     check(
@@ -224,7 +249,18 @@ export async function accountSettings(db, user, route, data, config) {
       'Incorrect current password.',
       403,
     );
-    if (!(await db.execute(statement('SELECT 1 FROM contacts WHERE email=?', email))).rows.length)
+    if (
+      !(
+        await db.execute(
+          statement(
+            'SELECT 1 FROM contacts WHERE email=? UNION SELECT 1 FROM users WHERE name=? AND name<>?',
+            email,
+            email,
+            name,
+          ),
+        )
+      ).rows.length
+    )
       await sendLink(db, 'link', email, name, config);
     return {};
   }
@@ -233,7 +269,7 @@ export async function accountSettings(db, user, route, data, config) {
     const [result] = await db.batch(
       [
         statement(
-          "INSERT OR IGNORE INTO contacts(name,email) SELECT name,email FROM links WHERE id=? AND name=? AND purpose='link' AND expires>?",
+          "INSERT OR IGNORE INTO contacts(name,email) SELECT name,email FROM links WHERE id=? AND name=? AND purpose='link' AND expires>? AND NOT EXISTS(SELECT 1 FROM users WHERE users.name=links.email AND users.name<>links.name)",
           digest(data.key),
           name,
           now,

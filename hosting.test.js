@@ -45,8 +45,8 @@ async function cluster(t) {
     req.end(body ? JSON.stringify(body) : undefined);
     const [response] = await once(req, 'response');
     const result = await json(response);
-    assert.equal(response.statusCode, status, `${route} ${JSON.stringify(result)}`);
-    return { result, cookie: response.headers['set-cookie']?.[0] };
+    if (status !== null) assert.equal(response.statusCode, status, `${route} ${JSON.stringify(result)}`);
+    return { status: response.statusCode, result, cookie: response.headers['set-cookie']?.[0] };
   };
 }
 
@@ -99,4 +99,24 @@ test('login throttling is shared between instances', async (t) => {
       { name: 'missing', password: randomUUID() },
       { index: i % 2, status: i === 10 ? 429 : 401 },
     );
+});
+
+test('registration survives instance changes and only one concurrent approval succeeds', async (t) => {
+  const call = await cluster(t);
+  const data = { email: 'member@example.test', password: randomUUID() };
+  await call('signup', data, { status: 403 });
+  const adminPassword = randomUUID();
+  await call('setup', { name: 'first', password: randomUUID(), adminPassword, setupKey });
+  await call('signup', data);
+  const cookie = (await call('login', { name: 'admin', password: adminPassword })).cookie.split(';')[0];
+  const [{ id }] = (await call('registrations', null, { cookie, index: 1 })).result;
+  const statuses = await Promise.all(
+    [0, 1].map(
+      async (index) =>
+        (await call('registrations', { id, decision: 'approve' }, { cookie, index, status: null }))
+          .status,
+    ),
+  );
+  assert.deepEqual(statuses.sort(), [200, 409]);
+  await call('login', { name: data.email, password: data.password }, { index: 1 });
 });

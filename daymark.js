@@ -1,5 +1,5 @@
 import { loadQuarter } from './quarter.js';
-import { accountSchema, publicAccount, accountSettings } from './accounts.js';
+import { accountSchema, registrations, publicAccount, accountSettings } from './accounts.js';
 import { notifications, scheduled } from './notifications.js';
 import { attendanceKinds, validateEntry, weekday } from './calendar.js';
 import { exportRecords, importRecords, maxImportSize } from './reports.js';
@@ -28,7 +28,7 @@ export function createHandler(
     const config = { send, base: origin || mailOrigin || 'http://127.0.0.1:3000' };
     if (route === 'GET /api/cron')
       return scheduled(db, clock(), config, cronSecret, req.headers.authorization);
-    if (/^POST \/api\/(signup|verify|forgot|reset|admin-reset)$/.test(route)) {
+    if (/^POST \/api\/(signup|forgot|reset|admin-reset)$/.test(route)) {
       const ip = origin
         ? (req.headers['x-vercel-forwarded-for']?.split(',')[0] ?? req.socket?.remoteAddress)
         : req.socket?.remoteAddress;
@@ -47,6 +47,8 @@ export function createHandler(
     }
     const { user } = auth;
     const admin = user.role === 'admin';
+    if (route === 'GET /api/registrations' || route === 'POST /api/registrations')
+      return registrations(db, user, route, data);
     const today = clock();
     if (
       [
