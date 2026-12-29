@@ -19,6 +19,7 @@ test('hosted Gmail sends private messages with TLS and decodes report bytes', as
   }));
   const { options } = hostedConfig({
     ...gmail,
+    EMAIL_FROM: 'Daymark',
     APP_ORIGIN: 'https://app.example.test',
     TURSO_DATABASE_URL: 'libsql://db.example.test',
     TURSO_AUTH_TOKEN: 'test',
@@ -37,6 +38,7 @@ test('hosted Gmail sends private messages with TLS and decodes report bytes', as
     [['one@example.test'], ['two@example.test']],
   );
   assert.equal(outgoing[0].from, 'Daymark <sender@example.test>');
+  assert.deepEqual(outgoing[0].envelope, { from: gmail.SMTP_USER, to: message.to });
   assert.equal(outgoing[0].html, message.html);
   assert.equal(outgoing[0].text, message.text);
   assert.deepEqual(outgoing[0].attachments[0].content, bytes);

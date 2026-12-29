@@ -9,7 +9,21 @@ function deliveryError(provider, error, sent = 0) {
   else if (['ETIMEDOUT', 'ESOCKET', 'ECONNECTION', 'EDNS', 'ETLS'].includes(error.code))
     category = 'connection';
   else if (status >= 400) category = 'rejected';
-  // Provider responses can contain addresses, server details or message content.
+  else if (error.code === 'EENVELOPE') category = 'address';
+  else if (error.code === 'EMESSAGE') category = 'message';
+  else if (['ENOTFOUND', 'EAI_AGAIN', 'ECONNRESET', 'ECONNREFUSED', 'ENETUNREACH'].includes(error.code))
+    category = 'network';
+  else if (['MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUND', 'ENOENT'].includes(error.code))
+    category = 'missing dependency';
+  else if (error instanceof TypeError) category = 'invalid argument';
+  else if (error instanceof ReferenceError) category = 'runtime';
+  // Only classify known runtime failures. Never log the stack or provider response.
+  if (!status && ['delivery', 'invalid argument', 'runtime'].includes(category)) {
+    const source = error.stack?.match(
+      /nodemailer\/dist\/(?:esm|cjs)\/(smtp-connection|smtp-transport|mime-node|mailer|shared|mail-composer|addressparser)\/index\.js:(\d{1,5})/,
+    );
+    if (source) category += ` (${source[1]} line ${source[2]})`;
+  }
   console.error('Daymark mail failure', { provider, category, status });
   return Object.assign(
     new Error(
@@ -35,7 +49,11 @@ export function emailSender(env) {
   )
     return null;
 
-  const from = env.EMAIL_FROM?.trim() || `Daymark <${user}>`;
+  const configuredFrom = env.EMAIL_FROM?.trim();
+  const from =
+    configuredFrom && /^(?:[^<>\r\n]*<[^<>\s@]+@[^<>\s@]+>|[^<>\s@]+@[^<>\s@]+)$/.test(configuredFrom)
+      ? configuredFrom
+      : `Daymark <${user}>`;
   return async (message) => {
     const messages = Array.isArray(message) ? message : [message];
     const connect = (smtpPort) =>
@@ -60,6 +78,7 @@ export function emailSender(env) {
       for (const { to, subject, text, html, attachments } of messages) {
         const mail = {
           from,
+          envelope: { from: user, to },
           to,
           subject,
           text,
