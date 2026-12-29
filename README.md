@@ -28,6 +28,8 @@ Restart `npm start` after changing the file. Shell environment variables take pr
 
 On Vercel, enter the same three settings separately under **Project Settings → Environment Variables → Production**, mark `SMTP_PASS` sensitive and redeploy. Keep `APP_ORIGIN` set to the deployed HTTPS origin. Local and hosted accounts are separate. Gmail defaults to `smtp.gmail.com` on port 465 with TLS. Port 587 with `SMTP_SECURE=false` requires STARTTLS. The sender defaults to the authenticated Gmail address. Remove any old Resend `EMAIL_FROM` override when switching.
 
+If delivery fails, search Vercel **Runtime Logs** for `Daymark mail failure`. The entry includes only the provider, failure category and numeric status (0 when no status is available). For Gmail 535, check the production `SMTP_USER` and Google App Password, then redeploy. For connection setup timeouts, Daymark tries the other encrypted Gmail port once. It does not retry authentication failures or uncertain submissions.
+
 ### Resend and delivery settings
 
 Existing deployments default to Resend when `EMAIL_PROVIDER` is absent. Verify a sending domain and configure `RESEND_API_KEY` and `EMAIL_FROM`. The Resend test sender only reaches the account owner. Disable click tracking for authentication emails so private links remain intact. Each recipient counts toward provider quotas.

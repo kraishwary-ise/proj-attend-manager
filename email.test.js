@@ -42,6 +42,42 @@ test('hosted Gmail sends private messages with TLS and decodes report bytes', as
   assert.deepEqual(outgoing[0].attachments[0].content, bytes);
 });
 
+test('Gmail uses mandatory STARTTLS after a connection timeout only', async (t) => {
+  const create = t.mock.method(nodemailer, 'createTransport', (options) => ({
+    async sendMail() {
+      if (options.port === 465) throw Object.assign(new Error(), { timeoutType: 'CONNECT_TIMEOUT' });
+      assert.equal(options.port, 587);
+      assert.equal(options.secure, false);
+      assert.equal(options.requireTLS, true);
+    },
+    close() {},
+  }));
+  await emailSender(gmail)(message);
+  assert.equal(create.mock.callCount(), 2);
+});
+
+test('authentication and uncertain submission failures are sanitized and never retried', async (t) => {
+  const log = t.mock.method(console, 'error', () => {});
+  const errors = [
+    { code: 'EAUTH', responseCode: 535, response: 'private sender details' },
+    { code: 'ETIMEDOUT', timeoutType: 'SOCKET_TIMEOUT' },
+  ];
+  const sendMail = t.mock.fn(async () => {
+    throw Object.assign(new Error('private'), errors.shift());
+  });
+  t.mock.method(nodemailer, 'createTransport', () => ({ sendMail, close() {} }));
+  for (let i = 0; i < 2; i++) await assert.rejects(emailSender(gmail)(message), { status: 502 });
+  assert.equal(sendMail.mock.callCount(), 2);
+  assert.deepEqual(
+    log.mock.calls.map((c) => c.arguments[1]),
+    [
+      { provider: 'gmail', category: 'authentication', status: 535 },
+      { provider: 'gmail', category: 'connection', status: 0 },
+    ],
+  );
+  assert.doesNotMatch(JSON.stringify(log.mock.calls.map((c) => c.arguments)), /private|@/);
+});
+
 test('Gmail reports partial delivery without exposing SMTP errors', async (t) => {
   let count = 0;
   t.mock.method(nodemailer, 'createTransport', () => ({
